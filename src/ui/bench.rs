@@ -1,0 +1,109 @@
+use super::*;
+pub(super) fn path() -> PathBuf {
+    std::env::var_os("MAILGULL_BENCH_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/perf-100000.sqlite"))
+}
+pub(super) const CASES: [&str; 15] = [
+    "本月",
+    "发票",
+    "is:unread",
+    "has:attachment filename:pdf",
+    "subject:review",
+    "from:member42",
+    "报销材料",
+    "\"project delivery\"",
+    "in:inbox -is:starred",
+    "{from:member42 from:member20}",
+    "category:updates",
+    "is:important 付款",
+    "team12",
+    "本月电子发票",
+    "after:2020/01/01",
+];
+pub(super) struct Perf {
+    samples: Vec<f64>,
+    first: Vec<f64>,
+    started: Instant,
+    initial: Option<f64>,
+}
+impl Perf {
+    pub(super) fn new() -> Self {
+        Self {
+            samples: vec![],
+            first: vec![],
+            started: Instant::now(),
+            initial: None,
+        }
+    }
+    pub(super) fn stats(values: &[f64]) -> serde_json::Value {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let q = |f: f64| sorted[(sorted.len() as f64 * f).ceil() as usize - 1];
+        serde_json::json!({"n":sorted.len(),"p50":q(0.5),"p95":q(0.95),"p99":q(0.99),"max":sorted.last()})
+    }
+}
+impl Mailbox {
+    pub(super) fn after_paint(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "ui-tests")]
+        if self.signal.is_some() && self.perf.is_some() {
+            return;
+        }
+        let Some((generation, start)) = self.finish.take() else {
+            return;
+        };
+        let view = cx.weak_entity();
+        w.on_next_frame(move|_,cx|{
+            let elapsed=start.elapsed().as_secs_f64()*1000.;
+            native::trace(generation,false);
+            let _=view.update(cx,|app,cx|{
+                if app.generation!=generation{return;}
+                if app.ai.action==Some(Assist::Interpret)&&!app.ai.loading{
+                    if let Err(e)=app.ask(Assist::Overview,cx){app.ai.output=e.to_string();app.ai.error=true;}
+                    cx.notify();
+                }
+                let Some(perf)=&mut app.perf else{return;};
+                if perf.initial.is_none(){
+                    perf.initial=Some(perf.started.elapsed().as_secs_f64()*1000.);
+                }else{
+                    if app.page.rows.len()!=50{eprintln!("bench: incomplete page {}",app.page.rows.len());cx.quit();return;}
+                    if perf.first.len()<CASES.len(){perf.first.push(elapsed);}else{perf.samples.push(elapsed);}
+                }
+                if perf.samples.len()>=300 {
+                    let report=serde_json::json!({"records":app.db.ids("SELECT count(*) FROM mail",[]).ok().and_then(|v|v.first().copied()),"page":50,"initial_frame_ms":perf.initial,"unit":"ms","first":Perf::stats(&perf.first),"warm":Perf::stats(&perf.samples),"samples":perf.samples,"first_samples":perf.first,"queries":CASES,"scope":"submit through GPUI post-render callback"});
+                    let _=std::fs::create_dir_all("reports");
+                    std::fs::write("reports/ui.json",serde_json::to_vec_pretty(&report).unwrap()).expect("无法写入测量结果");
+                    println!("{}",report["warm"]);cx.quit();return;
+                }
+                let i=perf.samples.len()+perf.first.len();
+                app.query=CASES[i%CASES.len()].to_string();
+                app.sort=if i%2==0{Sort::Recent}else{Sort::Relevant};
+                app.set("q",&app.query,cx);
+                app.submit(0);
+            });
+        });
+    }
+}
+
+pub(crate) fn self_check(window: Task<Result<WindowHandle<Mailbox>>>, cx: &mut App) {
+    cx.spawn(async move|cx:&mut AsyncApp|{
+        let check=async{
+            let window=window.await?;
+            let handle:AnyWindowHandle=window.into();
+            let mut timings=Vec::new();
+            for q in ["in:inbox","has:attachment 发票"]{
+                window.update(cx,|app,_,cx|{app.query=q.to_owned();app.set("q",q,cx);app.submit(0);})?;
+                while window.update(cx,|app,_,_|app.searching)?{cx.background_executor().timer(Duration::from_millis(5)).await;}
+                handle.update(cx,|_,w,cx|{w.draw(cx).clear(cx);})?;
+                let count=window.update(cx,|app,_,_|app.page.rows.len())?;
+                ensure!(count>0,"自检没有返回邮件");
+                timings.push(serde_json::json!({"query":q,"rows":count,"elapsed_from_start":crate::elapsed_ms()}));
+            }
+            window.update(cx,|app,_,_|app.db.integrity())??;
+            println!("{}",serde_json::json!({"application":"MailGull","status":"passed","scope":"release executable, isolated demo database, FTS, hidden GPUI window layout","checks":timings}));
+            Ok::<_,anyhow::Error>(())
+        }.await;
+        if let Err(e)=check{eprintln!("{e:#}");std::process::exit(1);}
+        cx.update(|cx|cx.quit());
+    }).detach();
+}

@@ -1,0 +1,9 @@
+/target/
+/dist/
+/reports/
+.DS_Store
+*.sqlite*
+.env
+client_secret*.json
+*.trace
+__pycache__/

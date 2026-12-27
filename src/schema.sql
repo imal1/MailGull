@@ -1,0 +1,75 @@
+CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS threads(tid INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, opens INTEGER DEFAULT 0 NOT NULL);
+CREATE TABLE IF NOT EXISTS mail(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,uid TEXT UNIQUE NOT NULL,tid INTEGER NOT NULL REFERENCES threads,
+ ts INTEGER NOT NULL,bytes INTEGER NOT NULL,flags INTEGER NOT NULL,
+ sender TEXT NOT NULL,subject TEXT NOT NULL,snippet TEXT NOT NULL,labels TEXT NOT NULL,star INTEGER DEFAULT 0 NOT NULL,
+ snooze INTEGER DEFAULT 0 NOT NULL,files TEXT NOT NULL,rfc_id TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS by_thread ON mail(tid,ts);
+CREATE INDEX IF NOT EXISTS by_time ON mail(ts DESC,id DESC);
+CREATE INDEX IF NOT EXISTS snoozed ON mail(snooze) WHERE snooze>0;
+CREATE INDEX IF NOT EXISTS by_rfc ON mail(rfc_id);
+CREATE INDEX IF NOT EXISTS by_rfc_case ON mail(rfc_id COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY REFERENCES mail ON DELETE CASCADE, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attachment(mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE,slot INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(mail,slot)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tags(mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(tag,mail)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS by_message ON tags(mail);
+CREATE TABLE IF NOT EXISTS label_defs(uid TEXT PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS headers(mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE, name TEXT NOT NULL,value TEXT NOT NULL, PRIMARY KEY(name,mail)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS by_header_mail ON headers(mail);
+CREATE TABLE IF NOT EXISTS cards(mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE, key TEXT NOT NULL, data TEXT NOT NULL, due INTEGER, PRIMARY KEY(mail,key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS by_card_key ON cards(key);
+CREATE TABLE IF NOT EXISTS contacts(address TEXT PRIMARY KEY,name TEXT NOT NULL,uses INTEGER DEFAULT 0,last_seen INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS queries(query TEXT PRIMARY KEY,last_used INTEGER);
+CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,updated INTEGER NOT NULL,data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS work(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,uid TEXT NOT NULL,due INTEGER NOT NULL,
+ data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+ error TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS by_pending_uid ON work(uid,kind,id);
+CREATE INDEX IF NOT EXISTS work_due ON work(status,due);
+CREATE TABLE IF NOT EXISTS changed(seq INTEGER PRIMARY KEY AUTOINCREMENT,mail INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS inserted AFTER INSERT ON mail BEGIN INSERT INTO changed(mail) VALUES(new.id); END;
+CREATE TRIGGER IF NOT EXISTS updated AFTER UPDATE ON mail BEGIN INSERT INTO changed(mail) VALUES(new.id); END;
+CREATE TRIGGER IF NOT EXISTS deleted AFTER DELETE ON mail BEGIN INSERT INTO changed(mail) VALUES(old.id); END;
+CREATE TABLE IF NOT EXISTS seen(uid TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ai_done(item TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS reminders(key TEXT PRIMARY KEY,ts INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS trim_changes AFTER INSERT ON changed WHEN new.seq % 1024 = 0
+BEGIN
+ DELETE FROM changed WHERE seq <= new.seq - 4096;
+END;
+CREATE TABLE IF NOT EXISTS addresses(role TEXT NOT NULL,address TEXT NOT NULL,mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE,PRIMARY KEY(role,address,mail)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS by_address_mail ON addresses(mail);
+-- A popular mailbox may occur on every message. Read one integer per 64
+-- messages instead of traversing the entire address list for each query.
+CREATE TABLE IF NOT EXISTS address_masks(
+ role TEXT NOT NULL,address TEXT NOT NULL,block INTEGER NOT NULL,word INTEGER NOT NULL,
+ PRIMARY KEY(role,address,block)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS address_insert AFTER INSERT ON addresses BEGIN
+ INSERT INTO address_masks VALUES(new.role,new.address,new.mail>>6,1<<(new.mail&63))
+ ON CONFLICT(role,address,block) DO UPDATE SET word=word|excluded.word;
+END;
+CREATE TRIGGER IF NOT EXISTS address_delete AFTER DELETE ON addresses BEGIN
+ UPDATE address_masks SET word=word&~(1<<(old.mail&63))
+ WHERE role=old.role AND address=old.address AND block=(old.mail>>6);
+ DELETE FROM address_masks WHERE role=old.role AND address=old.address AND block=(old.mail>>6) AND word=0;
+END;
+-- The search worker only needs a small fraction of the mail row at startup.
+-- This also lets the main thread count unread categories without reading snippets.
+CREATE INDEX IF NOT EXISTS search_meta ON mail(flags,tid,ts,bytes,star,sender);
+CREATE TABLE IF NOT EXISTS frequent_terms(
+ term BLOB PRIMARY KEY,hits BLOB NOT NULL,checksum BLOB NOT NULL) WITHOUT ROWID;
+-- IMAP identity comprises the server, folder, UIDVALIDITY and UID.
+CREATE TABLE IF NOT EXISTS imap_boxes(
+ source TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, epoch INTEGER NOT NULL, modseq TEXT NOT NULL,
+ PRIMARY KEY(source,name)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS imap_items(
+ source TEXT NOT NULL, folder TEXT NOT NULL, epoch INTEGER NOT NULL, rid INTEGER NOT NULL,
+ mail INTEGER NOT NULL REFERENCES mail ON DELETE CASCADE, state INTEGER NOT NULL,
+ digest TEXT NOT NULL, role TEXT NOT NULL,
+ PRIMARY KEY(source,folder,epoch,rid)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS imap_by_content ON imap_items(source,digest);
+CREATE INDEX IF NOT EXISTS imap_by_mail ON imap_items(mail);
+CREATE TABLE IF NOT EXISTS incoming_rules(mail INTEGER PRIMARY KEY REFERENCES mail ON DELETE CASCADE);
+PRAGMA user_version = 7;

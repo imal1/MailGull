@@ -1,0 +1,168 @@
+mod demo;
+mod editor;
+mod icons;
+mod runtime;
+mod ui;
+
+use gpui::{prelude::*, *};
+use std::io::Write;
+actions!(mailgull, [Quit, NewMail, Search]);
+
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+fn elapsed_ms() -> f64 {
+    STARTED
+        .get()
+        .map(|t| t.elapsed().as_secs_f64() * 1000.)
+        .unwrap_or_default()
+}
+fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let qa = cfg!(feature = "ui-tests") && args.iter().any(|v| v == "--ui-test");
+    let offscreen = cfg!(feature = "ui-tests") && args.iter().any(|v| v == "--bench-offscreen");
+    let smoke = args.iter().any(|v| v == "--self-check");
+    if qa || smoke {
+        let empty = std::env::var_os("MAILGULL_HOME")
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .is_some_and(|mut dir| dir.next().is_none());
+        if !empty {
+            eprintln!("自检需要单独的空目录 MAILGULL_HOME");
+            std::process::exit(2);
+        }
+    }
+    let demo = qa || smoke || args.iter().any(|v| v == "--demo");
+    let perf = offscreen || args.iter().any(|v| v == "--bench-ui");
+    if perf || smoke || qa {
+        if perf && !offscreen {
+            let _ = std::fs::remove_file("reports/ui.json");
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(if offscreen || qa {
+                120
+            } else {
+                45
+            }));
+            eprintln!("测试未在时限内完成，请确认有可用的图形会话。");
+            std::process::exit(124);
+        });
+    }
+    let mut lock = None;
+    if !perf {
+        let base = mailgull::store::base();
+        if let Err(e) = mailgull::store::private_dir(&base) {
+            eprintln!("{e}");
+            return;
+        }
+        let handle = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(base.join("instance.lock"));
+        if let Ok(mut file) = handle {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                eprintln!("MailGull 已在运行");
+                return;
+            }
+            let _ = file.set_len(0);
+            let _ = write!(file, "{}", std::process::id());
+            lock = Some(file);
+        } else {
+            eprintln!("无法锁定本地邮箱目录，请检查读写权限");
+            std::process::exit(1);
+        }
+    }
+    let startup = match ui::Startup::load(demo, perf) {
+        Ok(value) => value,
+        Err(e) => {
+            let reason = format!("{e:#}");
+            eprintln!("{reason}");
+            if !perf && !qa && !smoke {
+                mailgull::native::startup_error(&reason);
+            }
+            std::process::exit(1);
+        }
+    };
+    let platform = gpui_platform::application().with_assets(icons::Icons);
+    let (sender, incoming) = async_channel::unbounded::<Vec<String>>();
+    if !qa && !perf && !smoke {
+        platform.on_open_urls(move |urls| {
+            let _ = sender.try_send(urls);
+        });
+    }
+    platform.run(move |cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-n", NewMail, None),
+            KeyBinding::new("cmd-f", Search, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu {
+                name: "MailGull".into(),
+                disabled: false,
+                items: vec![MenuItem::action("退出 MailGull", Quit)],
+            },
+            Menu {
+                name: "邮件".into(),
+                disabled: false,
+                items: vec![
+                    MenuItem::action("写邮件", NewMail),
+                    MenuItem::action("搜索邮件", Search),
+                ],
+            },
+        ]);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let window = cx.open_window(
+            WindowOptions {
+                show: !qa && !offscreen && !smoke,
+                focus: !qa && !offscreen && !smoke,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("MailGull".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(18.), px(19.))),
+                }),
+                window_min_size: Some(size(px(880.), px(560.))),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| ui::Mailbox::new(window, cx, startup)),
+        );
+        #[cfg(feature = "ui-tests")]
+        if qa || offscreen {
+            ui::qa::start(window, offscreen, cx);
+            return;
+        }
+        if smoke {
+            ui::bench::self_check(window, cx);
+            return;
+        }
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let window = match window.await {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("无法打开 MailGull 窗口 {error:#}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            while let Ok(urls) = incoming.recv().await {
+                if window
+                    .update(cx, |app, w, cx| app.open_urls(urls, w, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+    drop(lock);
+}
