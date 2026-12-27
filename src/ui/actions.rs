@@ -182,6 +182,12 @@ impl Mailbox {
             native::put_secret(&ai::key(self.account(), &endpoint), &key)?;
             prefs.model_key_saved = true;
         }
+        let gh_token = self.get("github_token", cx);
+        if !gh_token.trim().is_empty() {
+            update::save_token(&gh_token)?;
+            self.update.token_saved = true;
+            self.set("github_token", "", cx);
+        }
         prefs.model_local_confirmed = self.local_confirm;
         prefs.model = model.trim().to_owned();
         prefs.model_url = endpoint.trim().to_owned();
@@ -190,6 +196,82 @@ impl Mailbox {
         prefs.undo = self.undo_seconds;
         self.settings = self.db.save_local_preferences(&prefs)?;
         self.set("key", "", cx);
+        Ok(())
+    }
+    pub(super) fn start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.update.checking || self.update.installing {
+            return;
+        }
+        let entered = self.get("github_token", cx);
+        let token = if !entered.trim().is_empty() {
+            if let Err(e) = update::save_token(&entered) {
+                self.update.error = true;
+                self.update.note = e.to_string();
+                if manual {
+                    self.toast(&e.to_string(), true, None, cx);
+                }
+                cx.notify();
+                return;
+            }
+            self.update.token_saved = true;
+            self.set("github_token", "", cx);
+            entered.trim().to_owned()
+        } else {
+            update::load_token().unwrap_or_default()
+        };
+        self.update.checking = true;
+        self.update.error = false;
+        self.update.note = "正在检查 GitHub Release…".into();
+        let tx = self.tx.clone();
+        let account = self.account().to_owned();
+        std::thread::spawn(move || {
+            let result = update::check(&token).map_err(|e| e.to_string());
+            runtime::report(&tx, &account, Event::UpdateChecked { manual, result });
+        });
+        cx.notify();
+    }
+    fn start_update_install(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if self.update.installing {
+            return Ok(());
+        }
+        let Some(release) = self.update.available.clone() else {
+            bail!("当前没有可安装的新版本");
+        };
+        let _ = update::current_app_bundle()?;
+        let entered = self.get("github_token", cx);
+        let token = if !entered.trim().is_empty() {
+            update::save_token(&entered)?;
+            self.update.token_saved = true;
+            self.set("github_token", "", cx);
+            entered.trim().to_owned()
+        } else {
+            update::load_token().unwrap_or_default()
+        };
+        self.update.installing = true;
+        self.update.downloaded = 0;
+        self.update.total = release.asset_size;
+        self.update.error = false;
+        self.update.note = format!("正在下载 {} 并校验安装包…", release.tag);
+        let tx = self.tx.clone();
+        let account = self.account().to_owned();
+        std::thread::spawn(move || {
+            let mut reported = 0u64;
+            let progress_tx = tx.clone();
+            let progress_acc = account.clone();
+            let res = update::download_and_install(&release, &token, |downloaded, total| {
+                if downloaded == total || downloaded.saturating_sub(reported) >= 131_072 {
+                    reported = downloaded;
+                    runtime::report(
+                        &progress_tx,
+                        &progress_acc,
+                        Event::UpdateProgress { downloaded, total },
+                    );
+                }
+            })
+            .map(|()| release.tag.clone())
+            .map_err(|e| e.to_string());
+            runtime::report(&tx, &account, Event::UpdateInstalled(res));
+        });
         Ok(())
     }
     pub(super) fn launch(&self, job: impl FnOnce(Store) -> Result<Event> + Send + 'static) {
@@ -1477,6 +1559,9 @@ impl Mailbox {
                         self.settings.disable_stream = !self.settings.disable_stream;
                         return Ok(());
                     }
+                    "auto-update" => {
+                        self.settings.disable_auto_update = !self.settings.disable_auto_update;
+                    }
                     "local" => {
                         self.local_confirm = !self.local_confirm;
                         return Ok(());
@@ -1524,6 +1609,24 @@ impl Mailbox {
                 self.settings.model_key_saved = false;
                 self.settings = self.db.save_local_preferences(&self.settings)?;
                 self.toast("已移除当前模型服务的本机密钥", false, None, cx);
+            }
+            Act::CheckUpdate => self.start_update_check(true, cx),
+            Act::InstallUpdate => self.start_update_install(cx)?,
+            Act::OpenRelease => {
+                let url = self
+                    .update
+                    .available
+                    .as_ref()
+                    .map_or("https://github.com/imal1/MailGull/releases", |r| {
+                        r.html_url.as_str()
+                    });
+                native::open_https(url)?;
+            }
+            Act::ForgetGithubToken => {
+                update::delete_token()?;
+                self.set("github_token", "", cx);
+                self.update.token_saved = false;
+                self.toast("已移除已保存的 GitHub 令牌", false, None, cx);
             }
             Act::Models => {
                 let base = self.get("endpoint", cx);

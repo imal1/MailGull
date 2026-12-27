@@ -346,6 +346,7 @@ pub struct Settings {
     pub model: String,
     pub model_local_confirmed: bool,
     pub disable_stream: bool,
+    pub disable_auto_update: bool,
     pub model_key_saved: bool,
     pub translation: String,
     pub vacation: Vacation,

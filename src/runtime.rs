@@ -88,6 +88,15 @@ pub enum Event {
     AiError(u64, String),
     Preferences(String),
     Imported(mailgull::mime::ImportStats),
+    UpdateChecked {
+        manual: bool,
+        result: Result<mailgull::update::CheckResult, String>,
+    },
+    UpdateProgress {
+        downloaded: u64,
+        total: u64,
+    },
+    UpdateInstalled(Result<String, String>),
 }
 pub type Sender = async_channel::Sender<(String, Event)>;
 pub fn report(tx: &Sender, account: &str, event: Event) {

@@ -891,6 +891,10 @@ impl Render for Mailbox {
             .on_action(
                 cx.listener(|this, _: &crate::NewMail, w, cx| this.perform(Act::Compose, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &crate::CheckUpdate, w, cx| {
+                this.screen = Screen::Settings;
+                this.perform(Act::CheckUpdate, w, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::Search, _, cx| {
                 if this.popup == Some(Popup::Server) {
                     return;
@@ -911,9 +915,20 @@ impl Render for Mailbox {
                     .h(px(31.))
                     .pl(px(96.))
                     .pr(px(19.))
+                    .gap(px(10.))
                     .flex_none()
                     .justify_end()
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .when_some(self.update.available.as_ref(), |d, rel| {
+                        d.child(
+                            click("update-notice", Act::Screen(Screen::Settings), cx)
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .bg(rgb(p.chip))
+                                .child(medium(format!("新版本 {}", rel.tag), 11., p.blue)),
+                        )
+                    })
                     .child(text(
                         match self.account() {
                             LOCAL => "本地邮箱".into(),

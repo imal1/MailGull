@@ -14,3 +14,4 @@ pub mod native;
 pub mod oauth;
 pub mod outbox;
 pub mod query;
+pub mod update;

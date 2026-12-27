@@ -26,13 +26,18 @@ typedef bool (*Receiver)(void *, const uint8_t *, size_t, int);
 @property(nonatomic) Receiver receive;
 @property(nonatomic) void *context;
 @property(nonatomic) int status;
+@property(nonatomic,copy) NSString *location;
 @property(nonatomic,strong) dispatch_semaphore_t done;
 @property(nonatomic,strong) NSError *error;
 @end
 @implementation MGTransport
 -(void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
  willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
- completionHandler:(void (^)(NSURLRequest *))handler { handler(nil); }
+ completionHandler:(void (^)(NSURLRequest *))handler {
+    _status = (int)response.statusCode;
+    _location = request.URL.absoluteString ?: response.allHeaderFields[@"Location"];
+    handler(nil);
+}
 -(void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
  didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))handler {
     _status = (int)((NSHTTPURLResponse*)response).statusCode;
@@ -72,6 +77,38 @@ int mg_http(const char *method,const char *url,const char *token,const char *typ
         [[session dataTaskWithRequest:r] resume];
         dispatch_semaphore_wait(delegate.done, DISPATCH_TIME_FOREVER);
         [session finishTasksAndInvalidate];
+        return delegate.error ? -(int)labs(delegate.error.code) : delegate.status;
+    }
+}
+int mg_fetch(const char *url,const char *token,const char *accept,const char *agent,
+             Receiver receive,void *ctx,char **location,bool local) {
+    @autoreleasepool {
+        NSURL *target = [NSURL URLWithString:str(url)];
+        if (!target) return -1;
+        NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:target];
+        r.HTTPMethod = @"GET";
+        if (token && token[0]) [r setValue:[@"Bearer " stringByAppendingString:str(token)] forHTTPHeaderField:@"Authorization"];
+        if (accept && accept[0]) [r setValue:str(accept) forHTTPHeaderField:@"Accept"];
+        if (agent && agent[0]) [r setValue:str(agent) forHTTPHeaderField:@"User-Agent"];
+        if ([target.host.lowercaseString isEqualToString:@"api.github.com"])
+            [r setValue:@"2022-11-28" forHTTPHeaderField:@"X-GitHub-Api-Version"];
+        NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.HTTPShouldSetCookies=NO;
+        cfg.HTTPShouldUsePipelining=NO;
+        cfg.URLCache=nil;
+        cfg.HTTPCookieStorage=nil;
+        cfg.URLCredentialStorage=nil;
+        cfg.requestCachePolicy=NSURLRequestReloadIgnoringLocalCacheData;
+        cfg.timeoutIntervalForRequest=30.0;
+        cfg.timeoutIntervalForResource=180.0;
+        if (local) cfg.connectionProxyDictionary=@{@"HTTPEnable":@NO,@"HTTPSEnable":@NO,@"SOCKSEnable":@NO,@"ProxyAutoConfigEnable":@NO};
+        MGTransport *delegate = [MGTransport new];
+        delegate.receive=receive;delegate.context=ctx;delegate.done=dispatch_semaphore_create(0);
+        NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:nil];
+        [[session dataTaskWithRequest:r] resume];
+        dispatch_semaphore_wait(delegate.done, DISPATCH_TIME_FOREVER);
+        [session finishTasksAndInvalidate];
+        if (location && delegate.location.length) *location = copyString(delegate.location);
         return delegate.error ? -(int)labs(delegate.error.code) : delegate.status;
     }
 }

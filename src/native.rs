@@ -21,6 +21,16 @@ unsafe extern "C" {
         context: *mut c_void,
         local: bool,
     ) -> i32;
+    fn mg_fetch(
+        url: *const c_char,
+        token: *const c_char,
+        accept: *const c_char,
+        agent: *const c_char,
+        receive: Receiver,
+        context: *mut c_void,
+        location: *mut *mut c_char,
+        local: bool,
+    ) -> i32;
     fn mg_secret(
         account: *const c_char,
         value: *const c_char,
@@ -321,9 +331,140 @@ pub fn request<'a>(
         bytes: state.bytes,
     })
 }
+pub struct Fetch {
+    pub status: i32,
+    pub bytes: Vec<u8>,
+    pub location: Option<String>,
+}
+pub(crate) fn validate_github_url(
+    url: &str,
+    token: &str,
+    allow_local: bool,
+) -> Result<(Url, bool)> {
+    ensure!(!token.contains(['\r', '\n', '\0']), "无效的认证信息");
+    let u = Url::parse(url)?;
+    ensure!(
+        u.username().is_empty() && u.password().is_none() && u.fragment().is_none(),
+        "不允许包含凭据或片段的更新地址"
+    );
+    if allow_local && u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "[::1]")) {
+        return Ok((u, true));
+    }
+    ensure!(
+        u.scheme() == "https" && u.port().is_none(),
+        "更新仅允许 HTTPS 官方地址"
+    );
+    match u.host_str() {
+        Some("api.github.com") if u.path().starts_with("/repos/imal1/MailGull/releases") => {
+            Ok((u, false))
+        }
+        Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => {
+            ensure!(token.is_empty(), "禁止向下载节点发送 GitHub 令牌");
+            Ok((u, false))
+        }
+        _ => anyhow::bail!("不在允许的 GitHub Release 域名范围内"),
+    }
+}
+pub fn fetch_github<'a>(
+    url: &str,
+    token: &str,
+    accept: &str,
+    cap: usize,
+    stream: Option<&'a mut Chunk<'a>>,
+) -> Result<Fetch> {
+    fetch_github_inner(url, token, accept, cap, stream, false)
+}
+#[cfg(test)]
+pub(crate) fn fetch_github_local<'a>(
+    url: &str,
+    token: &str,
+    accept: &str,
+    cap: usize,
+    stream: Option<&'a mut Chunk<'a>>,
+) -> Result<Fetch> {
+    fetch_github_inner(url, token, accept, cap, stream, true)
+}
+fn fetch_github_inner<'a>(
+    url: &str,
+    token: &str,
+    accept: &str,
+    cap: usize,
+    stream: Option<&'a mut Chunk<'a>>,
+    allow_local: bool,
+) -> Result<Fetch> {
+    ensure!(!accept.contains(['\r', '\n', '\0']), "无效的请求头");
+    let (u, local) = validate_github_url(url, token, allow_local)?;
+    let agent = format!("MailGull/{}", env!("CARGO_PKG_VERSION"));
+    let mut state = State {
+        bytes: Vec::new(),
+        received: 0,
+        stream,
+        failure: false,
+        cap,
+    };
+    let mut loc = ptr::null_mut();
+    let status = unsafe {
+        mg_fetch(
+            c(u.as_str()).as_ptr(),
+            c(token).as_ptr(),
+            c(accept).as_ptr(),
+            c(&agent).as_ptr(),
+            sink,
+            ptr::from_mut(&mut state).cast(),
+            &mut loc,
+            local,
+        )
+    };
+    let location = unsafe { consume(loc) };
+    ensure!(!state.failure, "响应超过大小限制");
+    if status <= 0 {
+        return Err(TransportFailure(status).into());
+    }
+    Ok(Fetch {
+        status,
+        bytes: state.bytes,
+        location,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_url_policy() {
+        assert!(
+            validate_github_url(
+                "https://api.github.com/repos/imal1/MailGull/releases/latest",
+                "dummy-token",
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_github_url(
+                "https://release-assets.githubusercontent.com/file?sig=1",
+                "",
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_github_url(
+                "https://release-assets.githubusercontent.com/file?sig=1",
+                "dummy-token",
+                false
+            )
+            .is_err()
+        );
+        for bad in [
+            "https://api.github.com/repos/other/repo/releases/latest",
+            "http://api.github.com/repos/imal1/MailGull/releases/latest",
+            "https://evil.example/MailGull-arm64.zip",
+            "https://user:pass@api.github.com/repos/imal1/MailGull/releases/latest",
+            "http://127.0.0.1:8080/releases/latest",
+        ] {
+            assert!(validate_github_url(bad, "", false).is_err(), "{bad}");
+        }
+    }
     #[test]
     fn local_endpoint_policy() {
         for bad in [

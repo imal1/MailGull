@@ -58,12 +58,15 @@ with tempfile.TemporaryDirectory(dir=root / "target", prefix="roundtrip-") as ch
         ["otool", "-L", str(executable)],text=True).splitlines()[1:]]
     if not libs or any(not lib.startswith(("/System/Library/","/usr/lib/")) for lib in libs):
         raise SystemExit("Package is not self-contained")
+    if not any("CoreText.framework" in lib for lib in libs):
+        raise SystemExit("Release executable does not link CoreText (missing font-kit)")
     home = temp / "isolated"
     home.mkdir(mode=0o700)
     raw = subprocess.check_output([str(executable),"--self-check"],text=True,env=dict(os.environ,
         MAILGULL_HOME=str(home)),cwd=temp,timeout=50)
     diagnostic = json.loads(raw.strip().splitlines()[-1])
-    if diagnostic["status"] != "passed" or len(diagnostic["checks"]) < 2:
+    if (diagnostic["status"] != "passed" or len(diagnostic["checks"]) < 2
+            or diagnostic.get("fonts", 0) <= 0 or diagnostic.get("glyphs", 0) <= 0):
         raise SystemExit("Release self-check did not pass")
     zipfile.replace(archive)
     evidence = {"status":"passed","signing":"codesign --verify --strict", "package":str(app.relative_to(root)),

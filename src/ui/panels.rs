@@ -286,11 +286,136 @@ impl Mailbox {
                     )),
             );
         }
+        let status_text = if self.update.installing {
+            if let Some(pct) = self
+                .update
+                .downloaded
+                .saturating_mul(100)
+                .checked_div(self.update.total)
+            {
+                let pct = pct.min(100);
+                if pct >= 100 {
+                    "正在校验 SHA-256 与应用签名，准备重启更新…".into()
+                } else {
+                    format!("正在下载更新（{pct}%）…")
+                }
+            } else {
+                "正在下载并校验更新…".into()
+            }
+        } else if self.update.checking {
+            "正在检查 GitHub Release…".into()
+        } else if !self.update.note.is_empty() {
+            self.update.note.clone()
+        } else {
+            "检查 GitHub Release 最新发布包并自动校验安装。".into()
+        };
+        let updates = box_section("版本与更新", p)
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(medium(format!("MailGull v{}", update::CURRENT), 14., p.ink))
+                    .child(badge(update::REPO, p.muted, p.chip))
+                    .when(!self.update.latest.is_empty(), |d| {
+                        d.child(badge(
+                            format!("最新 {}", self.update.latest),
+                            if self.update.available.is_some() {
+                                p.blue
+                            } else {
+                                p.positive
+                            },
+                            p.chip,
+                        ))
+                    }),
+            )
+            .child(text(
+                status_text,
+                12.5,
+                if self.update.error { p.bad } else { p.muted },
+            ))
+            .when_some(self.update.available.as_ref(), |d, rel| {
+                d.child(
+                    col()
+                        .gap(px(8.))
+                        .p(px(12.))
+                        .rounded(px(12.))
+                        .bg(rgb(p.subtle))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(medium(rel.name.clone(), 13.5, p.ink))
+                                .child(text(
+                                    format!("{:.2} MB", rel.asset_size as f64 / 1_000_000.0),
+                                    12.,
+                                    p.muted,
+                                )),
+                        )
+                        .when(!rel.notes.is_empty(), |c| {
+                            c.child(text(rel.notes.clone(), 12.5, p.muted))
+                        })
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(primary(
+                                    if self.update.installing {
+                                        "正在更新…"
+                                    } else {
+                                        "下载并自动更新"
+                                    },
+                                    Act::InstallUpdate,
+                                    cx,
+                                ))
+                                .child(button("查看发布页", Act::OpenRelease, p, cx)),
+                        ),
+                )
+            })
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(
+                        button(
+                            if self.update.checking {
+                                "正在检查…"
+                            } else {
+                                "检查更新"
+                            },
+                            Act::CheckUpdate,
+                            p,
+                            cx,
+                        )
+                        .bg(rgb(p.chip)),
+                    )
+                    .child(self.toggle(
+                        "启动时自动检查更新",
+                        "auto-update",
+                        !s.disable_auto_update,
+                        cx,
+                    )),
+            )
+            .child(self.field("GitHub 令牌", "github_token", 38.))
+            .child(text(
+                "仅私有仓库需要（需 Releases 只读权限），令牌仅保存在本机钥匙串。",
+                12.,
+                p.muted,
+            ))
+            .when(self.update.token_saved, |d| {
+                d.child(
+                    row().justify_end().child(
+                        button("清除已保存的令牌", Act::ForgetGithubToken, p, cx)
+                            .text_color(rgb(p.bad)),
+                    ),
+                )
+            });
         main = main
             .child(account)
             .child(general)
             .child(model)
-            .child(filters);
+            .child(filters)
+            .child(updates);
         if self.gmail() {
             main = main.child(
                 box_section("外出自动回复", p)

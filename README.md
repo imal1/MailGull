@@ -124,6 +124,10 @@ header:X-Project:MailGull in:anywhere
 
 动态邮件使用受限的 [AMP 邮件组件](https://amp.dev/documentation/guides-and-tutorials/learn/email-spec/amp-email-components/) 子集，支持折叠面板、轮播、文本、选择、单选、多选及本地校验。不运行 AMP 脚本，不提交表单或加载远程动态列表。依赖远程数据的组件退回静态内容。
 
+## 版本升级
+
+应用支持通过 GitHub Releases（`imal1/MailGull`）检测新版本、校验下载并自动替换重启。默认在正常启动后延迟检查一次，也可在菜单栏“MailGull → 检查更新…”或“设置 → 版本与更新”中手动检查与关闭自动检查。下载时仅允许访问 GitHub 官方 Release API 与资源下载域名，下载令牌不会转发给 CDN 节点；安装前会强制核对 `SHA256SUMS`/GitHub 摘要、`CFBundleIdentifier`、版本号及 `codesign --verify --strict` 签名，再在原目录原子替换并等待旧进程退出后重启。若仓库为私有，可在“设置 → 版本与更新”填写只读 Releases 权限的 GitHub 令牌（保存在本机钥匙串）。
+
 ## 数据和兼容性
 
 默认目录为 `~/Library/Application Support/MailGull`。每个账号使用独立的 SQLite 数据库、WAL、搜索索引和附件目录。可设置 `MAILGULL_HOME` 指定独立根目录。普通邮箱的密码、授权码、OAuth 刷新凭据和模型密钥使用本机钥匙串。邮件库、附件、草稿、发件箱和搜索历史以普通本地文件形式保存，没有额外的数据库加密。请使用受保护的 macOS 用户目录并按需启用 FileVault。备份请先退出程序，复制整个数据目录。删除凭据不会删除缓存。

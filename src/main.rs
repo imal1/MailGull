@@ -6,7 +6,7 @@ mod ui;
 
 use gpui::{prelude::*, *};
 use std::io::Write;
-actions!(mailgull, [Quit, NewMail, Search]);
+actions!(mailgull, [Quit, NewMail, Search, CheckUpdate]);
 
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 fn elapsed_ms() -> f64 {
@@ -101,7 +101,10 @@ fn main() {
             Menu {
                 name: "MailGull".into(),
                 disabled: false,
-                items: vec![MenuItem::action("退出 MailGull", Quit)],
+                items: vec![
+                    MenuItem::action("检查更新…", CheckUpdate),
+                    MenuItem::action("退出 MailGull", Quit),
+                ],
             },
             Menu {
                 name: "邮件".into(),

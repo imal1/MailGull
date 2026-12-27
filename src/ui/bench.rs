@@ -90,6 +90,15 @@ pub(crate) fn self_check(window: Task<Result<WindowHandle<Mailbox>>>, cx: &mut A
         let check=async{
             let window=window.await?;
             let handle:AnyWindowHandle=window.into();
+            let fonts=cx.update(|cx|cx.text_system().all_font_names().len());
+            ensure!(fonts>0,"未启用系统字体引擎，无法渲染文字");
+            let glyphs=handle.update(cx,|_,w,_|{
+                let sample="MailGull 邮件";
+                let run=TextRun{len:sample.len(),font:w.text_style().font(),color:rgb(0).into(),..Default::default()};
+                let line=w.text_system().shape_line(sample.into(),px(14.),&[run],None);
+                line.runs.iter().flat_map(|r|r.glyphs.iter()).filter(|g|g.id.0>1).count()
+            })?;
+            ensure!(glyphs>0,"字体字形映射异常，无法渲染文字");
             let mut timings=Vec::new();
             for q in ["in:inbox","has:attachment 发票"]{
                 window.update(cx,|app,_,cx|{app.query=q.to_owned();app.set("q",q,cx);app.submit(0);})?;
@@ -100,7 +109,7 @@ pub(crate) fn self_check(window: Task<Result<WindowHandle<Mailbox>>>, cx: &mut A
                 timings.push(serde_json::json!({"query":q,"rows":count,"elapsed_from_start":crate::elapsed_ms()}));
             }
             window.update(cx,|app,_,_|app.db.integrity())??;
-            println!("{}",serde_json::json!({"application":"MailGull","status":"passed","scope":"release executable, isolated demo database, FTS, hidden GPUI window layout","checks":timings}));
+            println!("{}",serde_json::json!({"application":"MailGull","status":"passed","fonts":fonts,"glyphs":glyphs,"scope":"release executable, isolated demo database, FTS, text shaping, hidden GPUI window layout","checks":timings}));
             Ok::<_,anyhow::Error>(())
         }.await;
         if let Err(e)=check{eprintln!("{e:#}");std::process::exit(1);}

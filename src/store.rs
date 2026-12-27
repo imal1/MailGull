@@ -147,6 +147,7 @@ impl Store {
             current.model_local_confirmed = local.model_local_confirmed;
             current.model_key_saved = local.model_key_saved;
             current.disable_stream = local.disable_stream;
+            current.disable_auto_update = local.disable_auto_update;
             current.translation.clone_from(&local.translation);
         })
     }

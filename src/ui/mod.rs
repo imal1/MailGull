@@ -13,6 +13,7 @@ use mailgull::{
     native, oauth, outbox, query,
     search::{Page, Sort},
     store::{Store, account_path},
+    update,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -172,6 +173,22 @@ enum Act {
     Restore,
     PreviewCard(String),
     AcceptCard(usize),
+    CheckUpdate,
+    InstallUpdate,
+    OpenRelease,
+    ForgetGithubToken,
+}
+#[derive(Default)]
+struct UpdateState {
+    checking: bool,
+    installing: bool,
+    downloaded: u64,
+    total: u64,
+    available: Option<update::Release>,
+    latest: String,
+    note: String,
+    error: bool,
+    token_saved: bool,
 }
 #[derive(Default)]
 struct Answer {
@@ -275,9 +292,10 @@ pub struct Mailbox {
     include_attachment: bool,
     include_hidden: bool,
     smaller: bool,
+    update: UpdateState,
 }
 const FILTERS: [&str; 5] = ["primary", "social", "promotions", "updates", "forums"];
-const EDITORS: [(&str, &str); 28] = [
+const EDITORS: [(&str, &str); 29] = [
     ("q", "搜索邮件"),
     ("to", "姓名或邮箱"),
     ("cc", "抄送"),
@@ -300,6 +318,7 @@ const EDITORS: [(&str, &str); 28] = [
     ("endpoint", "http://127.0.0.1:3425/v1"),
     ("model", "本机模型名称"),
     ("key", "留空以保留已存密钥"),
+    ("github_token", "私有仓库可选，留空按公开仓库检查"),
     ("translation", "简体中文"),
     ("vac_start", "留空即刻生效，YYYY-MM-DD HH:MM"),
     ("vac_end", "留空不设结束时间，YYYY-MM-DD HH:MM"),
@@ -313,6 +332,7 @@ pub(crate) struct Startup {
     db_path: PathBuf,
     settings: Settings,
     perf: bool,
+    auto_update: bool,
 }
 impl Startup {
     pub fn load(demo: bool, perf: bool) -> Result<Self> {
@@ -360,6 +380,7 @@ impl Startup {
             db_path,
             settings,
             perf,
+            auto_update: !demo && !perf,
         })
     }
 }
@@ -371,6 +392,7 @@ impl Mailbox {
             db_path,
             settings,
             perf,
+            auto_update,
         } = startup;
         let name = dir.active.clone();
         let (tx, rx) = async_channel::unbounded::<(String, Event)>();
@@ -453,6 +475,10 @@ impl Mailbox {
             include_attachment: false,
             include_hidden: false,
             smaller: false,
+            update: UpdateState {
+                token_saved: auto_update && update::has_token(),
+                ..UpdateState::default()
+            },
             settings,
         };
         for (key, label) in EDITORS {
@@ -497,6 +523,13 @@ impl Mailbox {
             this.status = e.to_string();
         }
         this.submit(0);
+        if auto_update && !this.settings.disable_auto_update {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |app, cx| app.start_update_check(false, cx));
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Ok((account, event)) = rx.recv().await {
                 if this
@@ -515,7 +548,10 @@ impl Mailbox {
             let mut e = Editor::new(
                 label,
                 matches!(key, "body" | "signature" | "vacation"),
-                matches!(key, "key" | "mx_password" | "mx_smtp_password"),
+                matches!(
+                    key,
+                    "key" | "github_token" | "mx_password" | "mx_smtp_password"
+                ),
                 cx,
             );
             e.dark = self.settings.dark;
@@ -602,6 +638,7 @@ impl Mailbox {
             self.set(name, val, cx);
         }
         self.set("key", "", cx);
+        self.set("github_token", "", cx);
         for e in self.editors.values() {
             e.update(cx, |e, cx| {
                 e.dark = s.dark;
@@ -753,7 +790,15 @@ impl Mailbox {
         cx.notify();
     }
     fn receive(&mut self, account: String, event: Event, cx: &mut Context<Self>) {
-        if account != self.account() && !matches!(event, Event::Connected(_) | Event::MailLogin(..))
+        if account != self.account()
+            && !matches!(
+                event,
+                Event::Connected(_)
+                    | Event::MailLogin(..)
+                    | Event::UpdateChecked { .. }
+                    | Event::UpdateProgress { .. }
+                    | Event::UpdateInstalled(_)
+            )
         {
             return;
         }
@@ -923,6 +968,56 @@ impl Mailbox {
             Event::Completed(id, task, text, ids) => {
                 if id == self.ai_serial.load(Ordering::Acquire) {
                     self.complete_ai(task, text, ids, cx);
+                }
+            }
+            Event::UpdateChecked { manual, result } => {
+                self.update.checking = false;
+                match result {
+                    Ok(update::CheckResult::UpToDate { latest }) => {
+                        self.update.available = None;
+                        self.update.latest = latest.clone();
+                        self.update.error = false;
+                        self.update.note = format!("当前已是最新版本（{latest}）");
+                        if manual {
+                            let msg = self.update.note.clone();
+                            self.toast(&msg, false, None, cx);
+                        }
+                    }
+                    Ok(update::CheckResult::Available(release)) => {
+                        self.update.latest = release.tag.clone();
+                        self.update.error = false;
+                        self.update.note = format!("发现新版本 {}", release.tag);
+                        let msg = format!("发现新版本 {}，可在设置中一键更新", release.tag);
+                        self.update.available = Some(release);
+                        self.toast(&msg, false, None, cx);
+                    }
+                    Err(e) => {
+                        self.update.error = true;
+                        self.update.note = e.clone();
+                        if manual {
+                            self.toast(&e, true, None, cx);
+                        }
+                    }
+                }
+            }
+            Event::UpdateProgress { downloaded, total } => {
+                self.update.downloaded = downloaded;
+                self.update.total = total;
+            }
+            Event::UpdateInstalled(result) => {
+                self.update.installing = false;
+                match result {
+                    Ok(_) => {
+                        if self.dirty {
+                            let _ = self.persist_draft(cx);
+                        }
+                        cx.quit();
+                    }
+                    Err(e) => {
+                        self.update.error = true;
+                        self.update.note = e.clone();
+                        self.toast(&e, true, None, cx);
+                    }
                 }
             }
         }

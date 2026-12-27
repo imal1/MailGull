@@ -491,7 +491,11 @@ impl Imap {
         if l.endpoint.netease() {
             // Some NetEase servers require a client ID before selecting a mailbox.
             let _ = s.exchange(
-                "ID (\"name\" \"MailGull\" \"version\" \"0.1.0\" \"os\" \"macOS\")",
+                concat!(
+                    "ID (\"name\" \"MailGull\" \"version\" \"",
+                    env!("CARGO_PKG_VERSION"),
+                    "\" \"os\" \"macOS\")"
+                ),
                 None,
                 |_| Ok(()),
             )?;
