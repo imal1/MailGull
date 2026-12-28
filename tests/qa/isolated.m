@@ -14,6 +14,7 @@
 #define mg_notify real_notify
 #define mg_cancel_notification real_cancel_notification
 #include "../../src/mac.m"
+#import "trace.m"
 #undef mg_secret
 #undef mg_startup_error
 #undef mg_quarantine
@@ -27,8 +28,7 @@
 #undef mg_notify
 #undef mg_cancel_notification
 
-// This libtest child exercises ordinary startup and cancelled authorization.
-// It does not use --ui-test, which rejects login commands before selection.
+// The isolated libtest child runs without a native AppKit event loop.
 static bool platformTest(void) {
     return getenv("MAILGULL_QA_PLATFORM") != NULL;
 }
@@ -54,25 +54,35 @@ void mg_startup_error(const char *message) {
 bool mg_quarantine(const char *file) {
     return !platformTest() && real_quarantine(file);
 }
+static void completeSelection(void *ctx, PanelDone done, char *result) {
+    if (platformTest()) {
+        done(ctx, result);
+        return;
+    }
+    // Synchronous input-source notifications re-enter GPUI during panel creation.
+    // Dispatch the actual selection later, like the AppKit completion handler.
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:NSTextInputContextKeyboardSelectionDidChangeNotification object:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{ done(ctx, result); });
+}
 void mg_pick(const char *title, bool single, void *ctx, PanelDone done) {
     if (!isolated()) { real_pick(title, single, ctx, done); return; }
     @autoreleasepool {
-        done(ctx,copyString([NSString stringWithContentsOfFile:path(@"qa-selection.json")
+        completeSelection(ctx,done,copyString([NSString stringWithContentsOfFile:path(@"qa-selection.json")
                                                     encoding:NSUTF8StringEncoding error:NULL]));
     }
 }
 void mg_save(const char *name, void *ctx, PanelDone done) {
     if (!isolated()) { real_save(name, ctx, done); return; }
     @autoreleasepool {
-        done(ctx,[NSFileManager.defaultManager fileExistsAtPath:path(@"qa-allow-save")]
+        completeSelection(ctx,done,[NSFileManager.defaultManager fileExistsAtPath:path(@"qa-allow-save")]
                  ? copyString(path(str(name).lastPathComponent)) : NULL);
     }
 }
 bool mg_open_url(const char *url) {
     if (!isolated()) return real_open_url(url);
-    if (platformTest()) return false;
     @autoreleasepool { record(@"qa-url", str(url)); }
-    return true;
+    return !platformTest();
 }
 void mg_html(const char *title, const char *html) {
     if (!isolated()) { real_html(title, html); return; }
@@ -118,9 +128,9 @@ int mg_http(const char *method, const char *url, const char *token, const char *
         return real_http(method, url, token, type, payload, length, receive, ctx, local);
     return respond(method, url, token, receive, ctx);
 }
-int mg_fetch(const char *url, const char *token, const char *accept, const char *agent,
+int mg_fetch(const char *url, const char *accept, const char *agent,
              Receiver receive, void *ctx, char **location, bool local) {
     if (!isolated() || local)
-        return real_fetch(url, token, accept, agent, receive, ctx, location, local);
-    return respond("GET", url, token, receive, ctx);
+        return real_fetch(url, accept, agent, receive, ctx, location, local);
+    return respond("GET", url, "", receive, ctx);
 }

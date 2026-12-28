@@ -417,6 +417,45 @@ fn focus_changes_hide_search_hints_and_server_setup_ignores_menu_actions() -> Re
 }
 
 #[::core::prelude::v1::test]
+fn file_panel_ignores_late_results_after_switch_and_allows_a_retry() -> Result<()> {
+    let mut cx = TestAppContext::single();
+    let window = cx.add_window(|w, cx| Mailbox::new(w, cx, startup()));
+    let (tx, rx) = async_channel::bounded(1);
+    window.update(&mut cx, |app, w, cx| {
+        app.file_panel(
+            w,
+            cx,
+            async move { rx.recv().await.unwrap() },
+            |_, _, _, _| panic!("a selection leaked into the new account"),
+        );
+        app.file_panel(
+            w,
+            cx,
+            async { panic!("opened a second panel") },
+            |_, _: (), _, _| Ok(()),
+        );
+        app.directory.active = "another@example.test".into();
+    })?;
+    cx.run_until_parked();
+    tx.try_send(())?;
+    cx.run_until_parked();
+    window.update(&mut cx, |app, w, cx| {
+        assert!(!app.file_panel_open);
+        app.file_panel(w, cx, async { "retried" }, |app, value, _, _| {
+            app.status = value.into();
+            Ok(())
+        });
+    })?;
+    cx.run_until_parked();
+    window.update(&mut cx, |app, _, _| {
+        assert_eq!(app.status, "retried");
+        assert!(!app.file_panel_open);
+    })?;
+    cx.quit();
+    Ok(())
+}
+
+#[::core::prelude::v1::test]
 fn isolated_startup_and_denied_system_operations() -> Result<()> {
     use std::fs;
     // Separate the platform's simulated locked Keychain and denied quarantine
@@ -534,8 +573,8 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
             assert!(a.server.pending.is_none() && !a.file_panel_open);
         }
         a.perform(Act::Close, w, cx);
+        a.perform(Act::Login, w, cx);
         if oauth::google_client_id().is_none() {
-            a.perform(Act::Login, w, cx);
             assert!(
                 a.banner
                     .as_ref()
@@ -544,9 +583,93 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
         }
         assert!(!a.file_panel_open);
     })?;
+    if std::env::var_os("MAILGULL_QA_EXPECT_REGISTERED").is_some() {
+        assert!(oauth::google_client_id().is_some() && mail::microsoft_client_id().is_some());
+    }
+    if let Some(id) = oauth::google_client_id() {
+        wait(&mut context, |a| {
+            a.status.contains("系统浏览器无法打开链接")
+        })?;
+        let request = url::Url::parse(&fs::read_to_string(root.join("qa-url"))?)?;
+        assert_eq!(request.host_str(), Some("accounts.google.com"));
+        assert_eq!(request.path(), "/o/oauth2/v2/auth");
+        let fields = request
+            .query_pairs()
+            .into_owned()
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(fields["client_id"], id);
+        assert_eq!(fields["code_challenge_method"], "S256");
+        assert!(!fields.contains_key("client_secret"));
+        assert!(fields["redirect_uri"].starts_with("http://127.0.0.1:"));
+        assert!(fields["scope"].contains("gmail.modify"));
+    }
+    if let Some(id) = mail::microsoft_client_id() {
+        view.update(&mut context, |a, w, cx| {
+            a.perform(Act::Server(account::Action::New), w, cx);
+            a.set("mx_email", "new@outlook.com", cx);
+            a.edited("mx_email", cx);
+            assert_eq!(a.read_server(cx).client_id, id);
+            a.perform(Act::Server(account::Action::Submit), w, cx);
+            assert!(a.server.pending.is_some() && !a.file_panel_open);
+        })?;
+        wait(&mut context, |a| a.server.pending.is_none())?;
+        let request = url::Url::parse(&fs::read_to_string(root.join("qa-url"))?)?;
+        assert_eq!(request.host_str(), Some("login.microsoftonline.com"));
+        assert_eq!(request.path(), "/common/oauth2/v2.0/authorize");
+        assert!(
+            request
+                .query_pairs()
+                .any(|(k, v)| k == "client_id" && v == id)
+        );
+        view.update(&mut context, |a, w, cx| a.perform(Act::Close, w, cx))?;
+    }
     view.update(&mut context, |a, _, _| {
         assert_eq!(a.directory.accounts, [LOCAL])
     })?;
+    // Existing protocol accounts keep their client binding. The test bridge
+    // rejects the browser request without presenting a system dialog.
+    for (provider, address, id) in [
+        (
+            mail::Provider::Google,
+            "legacy@gmail.com",
+            "legacy.apps.googleusercontent.com",
+        ),
+        (
+            mail::Provider::Microsoft365,
+            "legacy@example.test",
+            "12345678-1111-2222-3333-444444444444",
+        ),
+    ] {
+        view.update(&mut context, |a, w, cx| {
+            let mut cfg = provider.config(address, mail::Receive::Imap);
+            cfg.client_id = id.into();
+            a.directory.active = address.into();
+            a.settings.mail = Some(cfg.clone());
+            a.perform(Act::Server(account::Action::Edit), w, cx);
+            assert_eq!(a.read_server(cx), cfg);
+            let _ = a.server_form(cx);
+            if provider == mail::Provider::Google {
+                a.perform(Act::Server(account::Action::GooglePassword), w, cx);
+                let _ = a.server_form(cx);
+                a.perform(Act::Server(account::Action::GooglePassword), w, cx);
+                assert_eq!(a.read_server(cx), cfg);
+            }
+            a.perform(Act::Server(account::Action::Submit), w, cx);
+            assert!(a.server.pending.is_some() && !a.file_panel_open);
+            let _ = a.server_form(cx);
+        })?;
+        wait(&mut context, |a| a.server.pending.is_none())?;
+        view.update(&mut context, |a, w, cx| {
+            assert!(
+                a.server
+                    .result
+                    .as_ref()
+                    .is_some_and(|(bad, msg)| *bad && msg.contains("浏览器"))
+            );
+            assert!(!a.file_panel_open && a.read_server(cx).client_id == id);
+            a.perform(Act::Close, w, cx);
+        })?;
+    }
     assert!(!root.join("qa-unexpected-request").exists());
     context.quit();
     Ok(())

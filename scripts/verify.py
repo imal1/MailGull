@@ -25,9 +25,9 @@ cli.add_argument("--greenmail", type=Path, help="Local GreenMail standalone 2.1.
 args = cli.parse_args()
 if args.offline:
     os.environ["CARGO_NET_OFFLINE"] = "true"
-for key in ("MAILGULL_BENCH_DB", "MAILGULL_VARIETY", "MAILGULL_TRACE_GATE"):
+for key in ("MAILGULL_BENCH_DB", "MAILGULL_VARIETY", "MAILGULL_TRACE_GATE", "MAILGULL_QA_ARCHIVE", "MAILGULL_QA_PLATFORM", "MAILGULL_QA_PORTS"):
     os.environ.pop(key, None)
-for name in ("visual", "protocols", "greenmail", "tests", "acceptance", "benchmarks", "verification", "install"):
+for name in ("visual", "protocols", "greenmail", "tests", "acceptance", "benchmarks", "verification", "install", "startup", "upgrade"):
     (reports / (name+".json")).unlink(missing_ok=True)
 results = []
 
@@ -60,6 +60,8 @@ tests = [{"name":name, "status":"passed"} for name in dict.fromkeys(names)]
 execute("coverage-gate", sys.executable, "-m", "unittest", "discover", "-s", "tests/qa", "-p", "test_*.py")
 execute("bridge", sys.executable, "scripts/check_bridge.py")
 execute("ui-build", "cargo", "build", "--locked", "--features", "ui-tests", "--bin", "mailgull")
+execute("startup", sys.executable, "scripts/check_startup.py")
+tests.append({"name":"隔离窗口字体、索引和双查询自检", "status":"passed"})
 if args.greenmail:
     execute("greenmail", sys.executable, "scripts/check_greenmail.py", str(args.greenmail))
     tests.append({"name":"GreenMail 六种加密收发组合及独立收件箱核对", "status":"passed"})
@@ -68,7 +70,7 @@ if json.loads((reports/"protocols.json").read_text())["status"] != "passed":
     raise SystemExit("Incomplete mail workflow")
 ui = json.loads((reports/"visual.json").read_text())
 frames = re.findall(r"^rendered ([a-z0-9-]+) \(", ui_log, re.M)
-if (ui["status"] != "passed" or ui["screens"] != len(set(frames)) or
+if (ui["status"] != "passed" or ui["screens"] != len(set(frames)) or ui["screens"] < 37 or
         not all((reports/"screens"/f"{name}.png").is_file() for name in frames)):
     raise SystemExit("Incomplete native QA run")
 ui["frames"] = frames
@@ -95,6 +97,7 @@ if args.trace:
     execute("metal", sys.executable, "scripts/metal_trace.py", "--built")
 execute("package", "bash", "scripts/package.sh")
 execute("roundtrip", sys.executable, "scripts/archive.py")
+execute("upgrade", sys.executable, "scripts/check_upgrade.py")
 execute("report", sys.executable, "scripts/evidence.py")
 execute("delivery", sys.executable, "scripts/delivery.py")
-print("Verification complete. See VALIDATION.md and reports/verification.json.", flush=True)
+print("Verification complete. See docs/VALIDATION.md and reports/verification.json.", flush=True)

@@ -432,7 +432,7 @@ fn index_upgrade_busy_maintenance_and_write_protection_preserve_mail() -> Result
     db.set("index_version", "outdated")?;
     db.conn.execute_batch("DROP TABLE subject_search;")?;
     drop(db);
-    let db = Store::open(&path)?;
+    let mut db = Store::open(&path)?;
     assert_eq!(db.get("index_version")?.as_deref(), Some("4"));
     assert_eq!(
         mailgull::search::Index::load(&db)?.matching_ids(&db, "subject:资料")?,
@@ -600,5 +600,48 @@ fn reminder_cancelled_during_reconciliation_is_not_sent_twice() -> Result<()> {
     )?;
     assert!(db.reminder_changes(now())?.is_empty());
     assert!(db.ids("SELECT ts FROM reminders", [])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn bundled_sqlite_opens_system_sqlite_mailbox_and_preserves_fts_and_blobs() -> Result<()> {
+    assert!(rusqlite::version_number() >= 3_054_000);
+    let dir = std::env::temp_dir().join(format!("mailgull-system-sqlite-{}", unique()));
+    let seed = Store::open(&dir.join("seed.sqlite"))?;
+    let id = seed.upsert(&mail("legacy"))?;
+    drop(seed);
+
+    // The previous app used Apple's library. Have it write the entire database,
+    // including FTS5 pages, then use the embedded library for both reads and writes.
+    let status = std::process::Command::new("/usr/bin/sqlite3")
+        .current_dir(&dir)
+        .args([
+            "-init",
+            "/dev/null",
+            "-batch",
+            "-bail",
+            "seed.sqlite",
+            "INSERT INTO kv VALUES('source', 'system'); VACUUM INTO 'mail.sqlite';",
+        ])
+        .status()?;
+    assert!(status.success());
+    let path = dir.join("mail.sqlite");
+    let db = Store::open(&path)?;
+    assert_eq!(db.get("source")?.as_deref(), Some("system"));
+    assert_eq!(db.message(id)?.uid, "legacy");
+    assert_eq!(db.attachment(id, 0)?, [1, 2]);
+    assert_eq!(
+        mailgull::search::Index::load(&db)?.matching_ids(&db, "subject:资料")?,
+        [id]
+    );
+    let next = db.upsert(&mail("new"))?;
+    drop(db);
+
+    let db = Store::open(&path)?;
+    assert_eq!(db.message(next)?.uid, "new");
+    assert_eq!(db.attachment(id, 0)?, [1, 2]);
+    db.integrity()?;
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

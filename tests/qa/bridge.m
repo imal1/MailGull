@@ -44,6 +44,13 @@ static OSStatus removeItem(CFDictionaryRef q) {
 }
 
 static bool cancelled, confirmLink;
+static void (^pendingPanel)(NSModalResponse);
+static void completePanel(void) {
+    assert(pendingPanel);
+    void (^callback)(NSModalResponse) = pendingPanel;
+    pendingPanel = nil;
+    callback(cancelled ? NSModalResponseCancel : NSModalResponseOK);
+}
 static NSURL *opened;
 @interface Dialog : NSObject
 @property NSString *title, *nameFieldStringValue, *messageText, *informativeText;
@@ -59,17 +66,19 @@ static NSURL *opened;
 -(BOOL)openURL:(NSURL *)url { opened = url; return YES; }
 -(void)addButtonWithTitle:(NSString *)label { assert(label.length > 0); }
 -(void)beginWithCompletionHandler:(void (^)(NSModalResponse))completion {
-    completion([self runModal]);
-}
--(NSModalResponse)runModal {
+    assert(!pendingPanel);
     if (_title) {
         assert(!_canChooseDirectories);
         assert(_allowsMultipleSelection == [_title isEqual:@"multiple"]);
-    } else if (_nameFieldStringValue) {
-        assert([_nameFieldStringValue isEqual:@"mail.eml"]);
     } else {
-        assert(_messageText.length && _informativeText.length);
+        assert([_nameFieldStringValue isEqual:@"mail.eml"]);
     }
+    pendingPanel = [completion copy];
+}
+-(NSModalResponse)runModal {
+    // Only alerts may use a synchronous dialog.
+    assert(!_title && !_nameFieldStringValue);
+    assert(_messageText.length && _informativeText.length);
     if (confirmLink) return NSAlertSecondButtonReturn;
     return cancelled ? NSModalResponseCancel : NSModalResponseOK;
 }
@@ -138,6 +147,7 @@ static UNNotificationRequest *lastRequest;
 #define NSAlert Dialog
 #define NSWorkspace Dialog
 #import "../../src/mac.m"
+#import "trace.m"
 #undef UNUserNotificationCenter
 #undef NSBundle
 #undef sharedPreviewPanel
@@ -164,11 +174,11 @@ static void transport(NSString *base) {
     response.length = 0;
     char *location = NULL;
     NSString *url = [base stringByAppendingString:@"/redirect"];
-    result = mg_fetch(url.UTF8String, "fixture", "application/json", "MailGullTest", receive, sink, &location, true);
+    result = mg_fetch(url.UTF8String, "application/json", "MailGullTest", receive, sink, &location, true);
     assert(result == 302 && response.length == 0);
     assert([str(location) isEqual:[base stringByAppendingString:@"/blocked"]]);
     free(location);
-    result = mg_fetch(base.UTF8String, "", "application/json", "MailGullTest", receive, sink, NULL, true);
+    result = mg_fetch(base.UTF8String, "application/json", "MailGullTest", receive, sink, NULL, true);
     assert(result == 200 && [response isEqual:[@"{}" dataUsingEncoding:NSUTF8StringEncoding]]);
 }
 
@@ -245,15 +255,24 @@ int main(int argc, const char *argv[]) {
         cancelled = true;
         out = "pending";
         mg_save("mail.eml", &out, panelResult);
+        assert(out && !strcmp(out, "pending"));
+        completePanel();
         assert(!out);
         out = "pending";
         mg_pick("single", true, &out, panelResult);
+        assert(out && !strcmp(out, "pending"));
+        completePanel();
         assert(!out);
         cancelled = false;
         mg_pick("multiple", false, &out, panelResult);
+        assert(!out);
+        completePanel();
         assert([str(out) containsString:@"mail.eml"]);
         free(out);
+        out = NULL;
         mg_save("mail.eml", &out, panelResult);
+        assert(!out);
+        completePanel();
         assert(!strcmp(out, "/tmp/mail.eml"));
         free(out);
         assert(mg_open_url("https://example.test/mail") && [opened.host isEqual:@"example.test"]);

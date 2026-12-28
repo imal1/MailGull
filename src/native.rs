@@ -24,7 +24,6 @@ unsafe extern "C" {
     ) -> i32;
     fn mg_fetch(
         url: *const c_char,
-        token: *const c_char,
         accept: *const c_char,
         agent: *const c_char,
         receive: Receiver,
@@ -51,6 +50,7 @@ unsafe extern "C" {
     fn mg_ical_time(value: *const c_char, zone: *const c_char) -> i64;
     fn mg_document(html: *const u8, len: usize) -> *mut c_char;
     fn mg_pdf(bytes: *const u8, n: usize) -> *mut c_char;
+    #[cfg(feature = "ui-tests")]
     fn mg_trace(n: u64, start: bool);
     fn mg_fts(db: *mut rusqlite::ffi::sqlite3) -> i32;
 }
@@ -155,6 +155,7 @@ pub(crate) fn register_fts(db: &rusqlite::Connection) -> Result<()> {
     ensure!(status == 0, "SQLite FTS5 无法注册位置查询（{status}）");
     Ok(())
 }
+#[cfg(feature = "ui-tests")]
 pub fn trace(number: u64, start: bool) {
     unsafe { mg_trace(number, start) }
 }
@@ -351,12 +352,7 @@ pub struct Fetch {
     pub bytes: Vec<u8>,
     pub location: Option<String>,
 }
-pub(crate) fn validate_github_url(
-    url: &str,
-    token: &str,
-    allow_local: bool,
-) -> Result<(Url, bool)> {
-    ensure!(!token.contains(['\r', '\n', '\0']), "无效的认证信息");
+pub(crate) fn validate_github_url(url: &str, allow_local: bool) -> Result<(Url, bool)> {
     let u = Url::parse(url)?;
     ensure!(
         u.username().is_empty() && u.password().is_none() && u.fragment().is_none(),
@@ -370,11 +366,10 @@ pub(crate) fn validate_github_url(
         "更新仅允许 HTTPS 官方地址"
     );
     match u.host_str() {
-        Some("api.github.com") if u.path().starts_with("/repos/imal1/MailGull/releases") => {
+        Some("api.github.com") if u.path().starts_with("/repos/imal1/MailGull/releases/") => {
             Ok((u, false))
         }
         Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => {
-            ensure!(token.is_empty(), "禁止向下载节点发送 GitHub 令牌");
             Ok((u, false))
         }
         _ => anyhow::bail!("不在允许的 GitHub Release 域名范围内"),
@@ -382,33 +377,30 @@ pub(crate) fn validate_github_url(
 }
 pub fn fetch_github<'a>(
     url: &str,
-    token: &str,
     accept: &str,
     cap: usize,
     stream: Option<&'a mut Chunk<'a>>,
 ) -> Result<Fetch> {
-    fetch_github_inner(url, token, accept, cap, stream, false)
+    fetch_github_inner(url, accept, cap, stream, false)
 }
 #[cfg(test)]
 pub(crate) fn fetch_github_local<'a>(
     url: &str,
-    token: &str,
     accept: &str,
     cap: usize,
     stream: Option<&'a mut Chunk<'a>>,
 ) -> Result<Fetch> {
-    fetch_github_inner(url, token, accept, cap, stream, true)
+    fetch_github_inner(url, accept, cap, stream, true)
 }
 fn fetch_github_inner<'a>(
     url: &str,
-    token: &str,
     accept: &str,
     cap: usize,
     stream: Option<&'a mut Chunk<'a>>,
     allow_local: bool,
 ) -> Result<Fetch> {
     ensure!(!accept.contains(['\r', '\n', '\0']), "无效的请求头");
-    let (u, local) = validate_github_url(url, token, allow_local)?;
+    let (u, local) = validate_github_url(url, allow_local)?;
     let agent = format!("MailGull/{}", env!("CARGO_PKG_VERSION"));
     let mut state = State {
         bytes: Vec::new(),
@@ -421,7 +413,6 @@ fn fetch_github_inner<'a>(
     let status = unsafe {
         mg_fetch(
             c(u.as_str()).as_ptr(),
-            c(token).as_ptr(),
             c(accept).as_ptr(),
             c(&agent).as_ptr(),
             sink,
@@ -449,7 +440,6 @@ mod tests {
         assert!(
             validate_github_url(
                 "https://api.github.com/repos/imal1/MailGull/releases/latest",
-                "dummy-token",
                 false
             )
             .is_ok()
@@ -457,27 +447,28 @@ mod tests {
         assert!(
             validate_github_url(
                 "https://release-assets.githubusercontent.com/file?sig=1",
-                "",
                 false
             )
             .is_ok()
         );
         assert!(
             validate_github_url(
-                "https://release-assets.githubusercontent.com/file?sig=1",
-                "dummy-token",
+                "https://api.github.com/repos/imal1/MailGull/releases/assets/1234",
                 false
             )
-            .is_err()
+            .is_ok()
         );
         for bad in [
+            "https://api.github.com/repos/imal1/MailGull/releases-private/asset",
+            "https://release-assets.githubusercontent.com:9000/file",
+            "https://release-assets.githubusercontent.com/file#fragment",
             "https://api.github.com/repos/other/repo/releases/latest",
             "http://api.github.com/repos/imal1/MailGull/releases/latest",
             "https://evil.example/MailGull-arm64.zip",
             "https://user:pass@api.github.com/repos/imal1/MailGull/releases/latest",
             "http://127.0.0.1:8080/releases/latest",
         ] {
-            assert!(validate_github_url(bad, "", false).is_err(), "{bad}");
+            assert!(validate_github_url(bad, false).is_err(), "{bad}");
         }
     }
     #[test]

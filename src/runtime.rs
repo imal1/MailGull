@@ -166,7 +166,7 @@ impl Searcher {
                 libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
             }
             let run = || -> Result<()> {
-                let db = Store::open(&path)?;
+                let mut db = Store::open(&path)?;
                 if path.metadata().is_ok_and(|m| m.len() >= 16 << 20) {
                     let file = path.clone();
                     let serial = generation.clone();
@@ -181,7 +181,7 @@ impl Searcher {
                     while let Ok(next) = rx.try_recv() {
                         r = next;
                     }
-                    index.cancel_when_changed(generation.clone(), r.generation);
+                    index.cancel_when_changed(&mut db, generation.clone(), r.generation)?;
                     let result = index
                         .page(&db, &r.q, r.sort, r.offset, 50)
                         .map_err(|e| e.to_string());
@@ -208,6 +208,7 @@ impl Searcher {
     pub fn submit(&self, q: String, sort: Sort, offset: usize) -> u64 {
         let start = Instant::now();
         let generation = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
+        #[cfg(feature = "ui-tests")]
         native::trace(generation, true);
         let _ = self.channel.send(Request {
             q,
@@ -260,7 +261,7 @@ impl Jobs {
             let account = name.clone();
             thread::spawn(move || {
                 let run = || -> Result<()> {
-                    let db = open_account(&account)?;
+                    let mut db = open_account(&account)?;
                     let mut api = Access::new(&db.settings()?);
                     let mut last_prefs = 0;
                     let mut version = 0;

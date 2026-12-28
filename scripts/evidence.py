@@ -56,7 +56,7 @@ def digest(paths):
 
 steps = read("verification")
 done = {item["name"] for item in steps if item["exit"] == 0}
-require({"format","lint","lint-qa","rust-tests","rust-ui-tests","coverage-gate","bridge","ui","language","engine","render","mail-render","package","roundtrip"} <= done,
+require({"format","lint","lint-qa","rust-tests","rust-ui-tests","coverage-gate","bridge","startup","ui","language","engine","render","mail-render","package","roundtrip","upgrade"} <= done,
         "scripts/verify.py")
 app = read("package")
 install = read("install")
@@ -78,7 +78,7 @@ require(len(ordinary_tests) >= 24 and peers["status"] == "passed" and peers["bin
         and peers["probeQuit"] >= 6 and peers["tls"] == peers["imapLogin"] + peers["smtpLogin"] + peers["popLogin"]
         and peers["imapFetch"] == peers["popFetch"] == 1 and peers["popDeletes"] == 0
         and peers["imapFlags"] == [r"\Flagged", r"\Seen"] and not peers["plaintextInData"] and not peers["bccInData"]
-        and {"mail-folders", "mail-qq", "mail-providers", "mail-outlook", "mail-dark",
+        and {"mail-gmail", "mail-gmail-password", "mail-folders", "mail-qq", "mail-providers", "mail-outlook", "mail-dark",
              "mail-configured", "mail-sent", "mail-custom", "mail-narrow"} <= set(ui["frames"]), "encrypted ordinary mail")
 green = read("greenmail") if "greenmail" in done else None
 interop = "未启用额外的 GreenMail 互操作测试。"
@@ -92,7 +92,7 @@ if green is not None:
     interop = (f'另以独立的 {green[0]["server"]} 进程运行两轮原生收发，各使用两个测试账号。'
                '六种加密连接均通过，包含 IMAP、POP3、SMTP 的直接 TLS 和显式升级。'
                '另一个客户端独立核对收件箱、已读及星标、POP3 原件、收件人和密送实际收到的内容。未暴露密送头。')
-rust_tests = len(tests) - 2 - int(web is not None) - int(green is not None)
+rust_tests = len(tests) - 3 - int(web is not None) - int(green is not None)
 web_text = ""
 if web:
     require(web["status"] == "passed" and web["remoteResourceAttempts"] == 0
@@ -104,6 +104,13 @@ models = read("local-models") if "model-list" in done else None
 require(app["bytes"] == sum(app["files"].values()) <= 10_000_000, "bundle size")
 require(langs["passed"] and langs["rustPercent"] >= 60, "Tokei")
 require(install["status"] == "passed" and install["noBuildPaths"] and install["noTestMailbox"] and install["systemOnly"] and install["architecture"] == "arm64", "installation")
+require(install["productionOnly"] and install["check"]["instanceLock"] and install["check"]["ignoresTestHome"], "production payload")
+startup = read("startup")
+require(install["sqlite"] == startup["sqlite"], "bundled SQLite mismatch")
+require(startup["status"] == "passed" and startup["simulatedBrowserRoutes"] == ["Google", "Microsoft"], "isolated startup and login")
+upgrade = read("upgrade")
+require(upgrade["status"] == "passed" and upgrade["to"] == app["version"]
+        and upgrade["sha256"] == install["sha256"] and upgrade["isolated"], "packaged upgrade")
 require(set(app["files"]) == set(install["files"]), "app files")
 require(hashlib.sha256(Path(install["archive"]).read_bytes()).hexdigest() == install["sha256"], "ZIP")
 require(ui["status"] == "passed" and tests and all(t["status"] == "passed" for t in tests), "tests")
@@ -138,8 +145,8 @@ system = {
     "rust":command("rustc","-V"),
     "xcode":command("xcodebuild","-version").splitlines()[0],
     "architecture":command("uname","-m"),
-    "sqlite":command("sqlite3",":memory:","SELECT sqlite_version();"),
-    "sourceDigest":digest([p for folder in ["src","resources",".cargo"] for p in Path(folder).rglob("*") if p.is_file() and p.suffix in (".rs",".m",".sql",".plist",".toml")] + [Path(p) for p in ["Cargo.lock","Cargo.toml","scripts/icon.swift","scripts/package.sh","scripts/release_flags.py","build.rs","rust-toolchain.toml"]])
+    "sqlite":startup["sqlite"],
+    "sourceDigest":digest([p for folder in ["src","resources",".cargo"] for p in Path(folder).rglob("*") if p.is_file() and p.suffix in (".rs",".m",".sql",".plist",".toml",".txt",".json")] + [Path(p) for p in ["Cargo.lock","Cargo.toml","scripts/icon.swift","scripts/notices.py","scripts/package.sh","scripts/release_flags.py","build.rs","rust-toolchain.toml"]])
 }
 write("environment",system)
 benchmarks = [
@@ -166,7 +173,8 @@ tree = "\n".join(f"{size}\t{app_root}/{path}" for path,size in sorted(app["files
 (REPORTS/"bundle-bytes.txt").write_text(tree+"\n")
 (REPORTS/"bundle-du.txt").write_text(command("du","-k","-d","3",str(app_root))+"\n")
 write("acceptance",[
-    {"name":"签名、体积、解压和启动", "status":"passed"},
+    {"name":"签名、体积、解压和单实例启动保护", "status":"passed"},
+    {"name":"在临时目录内使用发行 ZIP 替换模拟旧版本", "status":"passed"},
     {"name":"生产源码 Rust 占比", "status":"passed"},
     {"name":"十万封邮件到首屏离屏绘制", "status":"passed"},
     {"name":"Metal System Trace 离屏复核", "status":"passed" if trace else "untested"},
@@ -183,16 +191,17 @@ write("acceptance",[
     {"name":"纯本地模型的生成质量", "status":"untested"},
 ])
 variant = "本机 ad hoc 签名" if install["adhoc"] else "自定义签名"
-sections = [f"""# MailGull 验收记录
+sections = [f"""# MailGull {app["version"]} 验收记录
 
-本次记录生成于 {system["date"]}。环境为 {system["machine"]}，{system["os"]}，{system["xcode"]}，{system["rust"]}，SQLite {system["sqlite"]}。部署目标为 macOS {install["minimumOS"]} 和 Apple Silicon。仅在上述机器测量。
+本次记录生成于 {system["date"]}。环境为 {system["machine"]}，{system["os"]}，{system["xcode"]}，{system["rust"]}，内置 SQLite {system["sqlite"]}。部署目标为 macOS {install["minimumOS"]} 和 Apple Silicon。仅在上述机器测量。
 
 ## 构建与交付
 
 - Tokei 统计生产源码共 {langs["total"]:,} 行代码，其中 Rust {langs["code"]["Rust"]:,} 行，占 {langs["rustPercent"]:.3f}%。统计范围为 src 下的 Rust、Objective-C 和 SQL，排除单元测试、端到端测试、示例、构建脚本、依赖和生成物。
 - 已签名的 MailGull.app 按全部文件逻辑字节数求和，共 {app["bytes"]:,} 字节。上限为 10,000,000 字节。可执行文件、图标、第三方声明、Info.plist 和签名均计入。数据文件、测试数据及外部模型均未随应用分发。
 - 发行包是 {install["architecture"]} 单架构，使用{variant}及 Hardened Runtime。已用 codesign 严格核验签名、lipo 核验架构、otool 核验只链接系统库。解压后的可执行文件已检查，不包含构建机器的用户目录、项目目录绝对路径及测试邮箱标记。旧启动参数被拒绝，未创建任何邮箱文件。未做 Apple 公证或其他 Mac 的 Gatekeeper 验收。
-- 归档体积为 {install["zipBytes"]:,} 字节。使用 ditto 在独立目录解包，对比所有文件的 SHA-256，复验签名，运行解压后的可执行文件，在隔离的空目录中验证单封邮件的索引，完成两次搜索、原生隐藏窗口排版和索引一致性检查。
+- 归档体积为 {install["zipBytes"]:,} 字节。使用 ditto 在独立目录解包，对比所有文件的 SHA-256，复验签名。解压后的发行程序在临时主目录中验证单实例锁，拒绝全部测试参数，忽略开发目录。单封邮件索引、两次查询、字体排版和索引一致性检查由独立测试构建完成。
+- 使用本次 ZIP 和校验文件，在回环服务上模拟公开发布，验证从 {upgrade["from"]} 到 {upgrade["to"]} 的匿名下载、跳转、验签和替换。原应用为临时目录内的模拟旧版本，未在本机启动新窗口。
 - 应用 ZIP 的 SHA-256 为 {install["sha256"]}。
 - 自有生产源码与构建配置的聚合 SHA-256 为 {system["sourceDigest"]}。计算方式见 scripts/evidence.py。
 
@@ -325,6 +334,6 @@ sections.append("""### 验收边界
 if models:
     require(not models["inference_requested"] and not models["email_content_sent"], "Magpie check")
     sections.append(f'本机 Magpie 的模型列表接口返回 {models["count"]} 个模型。只请求了列表，未发起推理，也没有发出邮件内容。\n')
-sections.append("复验方法见 README.md。每个步骤的命令和退出状态记录在 reports/verification.json。\n")
-(ROOT/"VALIDATION.md").write_text("\n".join(sections))
+sections.append("复验方法见 docs/DEVELOPMENT.md。每个步骤的命令和退出状态记录在 reports/verification.json。\n")
+(ROOT/"docs/VALIDATION.md").write_text("\n".join(sections))
 print(f'{rust_tests} Rust tests, {len(ui["frames"])} frames, {app["bytes"]} bytes, P95 {gpu["warm"]["p95"]:.3f} ms.')

@@ -7,7 +7,9 @@ use gpui::{prelude::*, *};
 use std::io::Write;
 actions!(mailgull, [Quit, NewMail, Search, CheckUpdate]);
 
+#[cfg(feature = "ui-tests")]
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+#[cfg(feature = "ui-tests")]
 fn elapsed_ms() -> f64 {
     STARTED
         .get()
@@ -15,11 +17,28 @@ fn elapsed_ms() -> f64 {
         .unwrap_or_default()
 }
 fn main() {
+    #[cfg(feature = "ui-tests")]
     STARTED.get_or_init(std::time::Instant::now);
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let qa = cfg!(feature = "ui-tests") && args.iter().any(|v| v == "--ui-test");
-    let offscreen = cfg!(feature = "ui-tests") && args.iter().any(|v| v == "--bench-offscreen");
-    let smoke = args.iter().any(|v| v == "--self-check");
+    // Reject retired and unsupported shortcuts before opening any account.
+    for arg in std::env::args_os().skip(1) {
+        if !arg.as_encoded_bytes().starts_with(b"--") {
+            continue;
+        }
+        #[cfg(feature = "ui-tests")]
+        if matches!(
+            arg.to_str(),
+            Some("--ui-test" | "--self-check" | "--bench-ui" | "--bench-offscreen")
+        ) {
+            continue;
+        }
+        eprintln!("该启动参数已停用，请正常启动 MailGull");
+        std::process::exit(2);
+    }
+    #[cfg(not(feature = "ui-tests"))]
+    let (qa, offscreen, smoke, perf) = (false, false, false, false);
+    #[cfg(feature = "ui-tests")]
+    let (qa, offscreen, smoke, perf) = ui::bench::options();
+    #[cfg(feature = "ui-tests")]
     if qa || smoke {
         let empty = std::env::var_os("MAILGULL_HOME")
             .and_then(|dir| std::fs::read_dir(dir).ok())
@@ -29,12 +48,7 @@ fn main() {
             std::process::exit(2);
         }
     }
-    // Old shortcuts must never silently open a signed-in mailbox.
-    if args.iter().any(|v| v == "--demo") {
-        eprintln!("该启动参数已停用，请正常启动 MailGull");
-        std::process::exit(2);
-    }
-    let perf = offscreen || args.iter().any(|v| v == "--bench-ui");
+    #[cfg(feature = "ui-tests")]
     if perf || smoke || qa {
         if perf && !offscreen {
             let _ = std::fs::remove_file("reports/ui.json");
@@ -75,7 +89,15 @@ fn main() {
             std::process::exit(1);
         }
     }
-    let startup = match ui::Startup::load(qa || smoke, perf) {
+    #[cfg(feature = "ui-tests")]
+    let startup = if qa || smoke || perf {
+        ui::bench::startup(qa, perf)
+    } else {
+        ui::Startup::load()
+    };
+    #[cfg(not(feature = "ui-tests"))]
+    let startup = ui::Startup::load();
+    let startup = match startup {
         Ok(value) => value,
         Err(e) => {
             let reason = format!("{e:#}");
@@ -145,6 +167,7 @@ fn main() {
             ui::qa::start(window, offscreen, cx);
             return;
         }
+        #[cfg(feature = "ui-tests")]
         if smoke {
             ui::bench::self_check(window, cx);
             return;

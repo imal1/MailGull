@@ -34,6 +34,8 @@ struct Session {
     profile: Option<String>,
     responses: std::collections::VecDeque<i32>,
     reject_grant: bool,
+    legacy_google: bool,
+    reject_vault_write: bool,
     exchanges: usize,
     renewals: usize,
     checks: usize,
@@ -125,9 +127,10 @@ mod native {
     use url::{Url, form_urlencoded};
     pub fn put_secret(key: &str, value: &str) -> Result<()> {
         session(|s| {
+            ensure!(!s.reject_vault_write, "synthetic keychain unavailable");
             s.vault.insert(key.into(), value.into());
-        });
-        Ok(())
+            Ok(())
+        })
     }
     pub fn secret(key: &str) -> Result<Option<String>> {
         Ok(session(|s| s.vault.get(key).cloned()))
@@ -275,7 +278,12 @@ mod native {
                 Provider::Google => {
                     assert_eq!(url, "https://oauth2.googleapis.com/token");
                     assert_eq!(args["client_id"], GOOGLE_ID);
-                    assert!(!args.contains_key("client_secret"));
+                    if s.legacy_google {
+                        assert_eq!(args["grant_type"], "refresh_token");
+                        assert_eq!(args["client_secret"], PRIVATE);
+                    } else {
+                        assert!(!args.contains_key("client_secret"));
+                    }
                 }
                 v => {
                     let t = if v == Provider::Outlook {
@@ -309,7 +317,7 @@ mod native {
                     s.renewals += 1;
                     assert_eq!(
                         args["refresh_token"],
-                        if s.gmail && s.renewals > 1 {
+                        if s.gmail && s.renewals > 1 && !s.legacy_google {
                             ROTATED
                         } else {
                             REFRESH
@@ -407,6 +415,61 @@ fn microsoft_personal_and_enterprise_grants_refresh_rotation_and_logout() -> Res
 fn google_imap_and_pop_permissions_probe_and_refresh() -> Result<()> {
     for protocol in [Receive::Imap, Receive::Pop3] {
         exercise(Provider::Google, protocol)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn previous_google_credentials_refresh_without_developer_files() -> Result<()> {
+    for gmail in [false, true] {
+        let address = format!("{}@example.test", model::unique());
+        let mut cfg = Provider::Google.config(&address, Receive::Imap);
+        cfg.client_id = GOOGLE_ID.into();
+        cfg.normalize(&address)?;
+        let (key, stored) = if gmail {
+            (
+                format!("gmail:{address}"),
+                serde_json::json!([PRIVATE, REFRESH]),
+            )
+        } else {
+            (
+                cfg.key(&address)?,
+                serde_json::json!({"Oauth":{"refresh":REFRESH,"client_secret":PRIVATE}}),
+            )
+        };
+        session(|s| {
+            *s = Session {
+                address: address.clone(),
+                provider: Some(Provider::Google),
+                gmail,
+                kind: Some(Receive::Imap),
+                legacy_google: true,
+                vault: BTreeMap::from([(key.clone(), stored.to_string())]),
+                reject_vault_write: true,
+                ..Default::default()
+            }
+        });
+        let renew = || -> Result<String> {
+            if gmail {
+                let mut settings = model::Settings::with_account(&address);
+                settings.oauth_client_id = GOOGLE_ID.into();
+                Ok(oauth::Access::new(&settings).token()?.to_owned())
+            } else {
+                Ok(credentials::load(&address, &cfg)?.secret)
+            }
+        };
+        assert!(
+            renew()
+                .unwrap_err()
+                .to_string()
+                .contains("keychain unavailable")
+        );
+        assert_eq!(native::secret(&key)?.unwrap(), stored.to_string());
+        session(|s| s.reject_vault_write = false);
+        assert_eq!(renew()?, RENEWED);
+        let next = native::secret(&key)?.unwrap();
+        assert!(next.contains(ROTATED) && next.contains(PRIVATE) && !next.contains(REFRESH));
+        assert_eq!(session(|s| s.exchanges), 0);
     }
     Ok(())
 }

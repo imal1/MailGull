@@ -27,6 +27,7 @@ mod model;
 use serde_json::json;
 
 type Handle = WindowHandle<Mailbox>;
+static SAVED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn start(window: Task<Result<Handle>>, offscreen: bool, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -61,6 +62,7 @@ fn render(window: Handle, file: Option<&str>, cx: &mut AsyncApp) -> Result<(u32,
                 "empty frame"
             );
             image.save(format!("reports/screens/{name}.png"))?;
+            SAVED_FRAMES.fetch_add(1, Ordering::Relaxed);
             eprintln!("rendered {name} {size:?}");
         }
         Ok(size)
@@ -687,7 +689,7 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     action(window, Act::Discard, cx)?;
     ready(window, &rx, cx).await?;
     accounts::forms(window, cx)?;
-    let tls_frames = accounts::lifecycle(window, cx).await?;
+    accounts::lifecycle(window, cx).await?;
     ready(window, &rx, cx).await?;
     window.update(cx, |app, w, cx| {
         let aliases = app.settings.aliases.clone();
@@ -759,7 +761,7 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     std::fs::write(
         "reports/visual.json",
         serde_json::to_vec_pretty(
-            &json!({"status":"passed","renderer":"gpui-fast Metal render_to_image","mode":"hidden test window","screens":32+tls_frames,"model":"scripted loopback fixture"}),
+            &json!({"status":"passed","renderer":"gpui-fast Metal render_to_image","mode":"hidden test window","screens":SAVED_FRAMES.load(Ordering::Relaxed),"model":"scripted loopback fixture"}),
         )?,
     )?;
     Ok(())

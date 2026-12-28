@@ -24,7 +24,9 @@ used = {key for key in used if key[0] != "mailgull"}
 meta = json.loads(cargo("metadata", "--locked", "--filter-platform", target, "--format-version", "1"))
 items = {}
 texts = {}
-missing = []
+supplement = root / "resources/notices"
+sources = json.loads((supplement / "sources.json").read_text())
+supplemented = []
 for pkg in sorted(meta["packages"], key=lambda pkg: (pkg["name"], pkg["version"])):
     key = pkg["name"], pkg["version"]
     if key not in used:
@@ -39,13 +41,26 @@ for pkg in sorted(meta["packages"], key=lambda pkg: (pkg["name"], pkg["version"]
         if body:
             number = texts.setdefault(body, len(texts)+1)
             entries.append(f"{file.name} [{number}]")
-    if not entries:
-        missing.append(key[0])
     name = " ".join(key)
-    fields = [name, pkg.get("license") or pkg.get("license_file"), pkg.get("repository"),
-              ", ".join(entries)]
+    fields = [name, pkg.get("license") or pkg.get("license_file"), pkg.get("repository")]
     if not entries:
+        # A workspace license may not be included in the individual crate.
+        # Only use a reviewed supplement for this exact version and license.
+        source = sources.get(name)
+        if not source or "MIT" not in (pkg.get("license") or ""):
+            raise SystemExit(f"Review missing notice for {name}")
+        file = supplement / source["text"]
+        if file.parent != supplement or file.is_symlink() or not file.is_file():
+            raise SystemExit(f"Invalid license path for {name}")
+        body = file.read_text().strip()
+        if "Permission is hereby granted" not in body:
+            raise SystemExit(f"Missing MIT terms for {name}")
+        number = texts.setdefault(body, len(texts)+1)
+        entries.append(f"MIT [{number}]")
         fields.extend(pkg.get("authors") or [])
+        fields.extend([source.get("copyright"), source["source"]])
+        supplemented.append(name)
+    fields.append(", ".join(entries))
     items[key] = "\n  ".join(value for value in fields if value)
 if set(items) != used:
     raise SystemExit(f"Missing package metadata for {used - set(items)}")
@@ -57,5 +72,4 @@ for body, n in texts.items():
     content += f"\n{'='*64}\n[{n}]\n\n{body}\n"
 output.write_text(content)
 print(f"{len(items)} packages, {len(texts)} unique texts, {output.stat().st_size} bytes.")
-if missing:
-    print("No top-level license file in crate archive:", ", ".join(missing))
+print(f"{len(supplemented)} version-specific supplements. All packages have notices.")

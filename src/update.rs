@@ -130,6 +130,11 @@ fn parse_release(json: &serde_json::Value, current: &str) -> Result<CheckResult>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .context("Release 缺少版本号")?;
+    ensure!(
+        tag.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')),
+        "发布版本号格式无效"
+    );
     let remote = Version::parse(tag).with_context(|| format!("无法解析远端版本号 {tag}"))?;
     let local = Version::parse(current).with_context(|| format!("无法解析当前版本号 {current}"))?;
     if remote <= local {
@@ -194,7 +199,6 @@ fn parse_release(json: &serde_json::Value, current: &str) -> Result<CheckResult>
 
 fn fetch<'a>(
     url: &str,
-    token: &str,
     accept: &str,
     cap: usize,
     stream: Option<&'a mut native::Chunk<'a>>,
@@ -202,16 +206,15 @@ fn fetch<'a>(
 ) -> Result<native::Fetch> {
     #[cfg(test)]
     if allow_local {
-        return native::fetch_github_local(url, token, accept, cap, stream);
+        return native::fetch_github_local(url, accept, cap, stream);
     }
     let _ = allow_local;
-    native::fetch_github(url, token, accept, cap, stream)
+    native::fetch_github(url, accept, cap, stream)
 }
 
-fn check_at(url: &str, current: &str, token: &str, allow_local: bool) -> Result<CheckResult> {
+fn check_at(url: &str, current: &str, allow_local: bool) -> Result<CheckResult> {
     let resp = fetch(
         url,
-        token,
         "application/vnd.github+json",
         MAX_META_BYTES,
         None,
@@ -233,12 +236,11 @@ fn check_at(url: &str, current: &str, token: &str, allow_local: bool) -> Result<
 }
 
 pub fn check() -> Result<CheckResult> {
-    check_at(LATEST_URL, CURRENT, "", false)
+    check_at(LATEST_URL, CURRENT, false)
 }
 
 fn fetch_asset_following_once(
     url: &str,
-    token: &str,
     cap: usize,
     allow_local: bool,
     mut on_chunk: impl FnMut(&[u8]) -> bool + Send,
@@ -246,7 +248,6 @@ fn fetch_asset_following_once(
     let mut chunk_ref: &mut native::Chunk<'_> = &mut on_chunk;
     let first = fetch(
         url,
-        token,
         "application/octet-stream",
         cap,
         Some(chunk_ref),
@@ -261,11 +262,9 @@ fn fetch_asset_following_once(
             .as_deref()
             .filter(|s| !s.is_empty())
             .context("下载跳转缺少目标地址")?;
-        // Never forward the GitHub Bearer token to the CDN download host.
         chunk_ref = &mut on_chunk;
         let second = fetch(
             target,
-            "",
             "application/octet-stream",
             cap,
             Some(chunk_ref),
@@ -281,10 +280,10 @@ fn fetch_asset_following_once(
     bail!("获取安装包下载地址失败（HTTP {}）", first.status);
 }
 
-fn fetch_expected_sha256(release: &Release, token: &str, allow_local: bool) -> Result<String> {
+fn fetch_expected_sha256(release: &Release, allow_local: bool) -> Result<String> {
     let from_sums = if let Some(url) = &release.sums_url {
         let mut raw = Vec::new();
-        fetch_asset_following_once(url, token, MAX_META_BYTES, allow_local, |chunk| {
+        fetch_asset_following_once(url, MAX_META_BYTES, allow_local, |chunk| {
             if raw.len().saturating_add(chunk.len()) > MAX_META_BYTES {
                 return false;
             }
@@ -292,7 +291,7 @@ fn fetch_expected_sha256(release: &Release, token: &str, allow_local: bool) -> R
             true
         })?;
         let text = String::from_utf8(raw).context("SHA256SUMS 编码无效")?;
-        parse_sha256sums(&text, ASSET_NAME)
+        Some(parse_sha256sums(&text, ASSET_NAME).context("校验文件中缺少有效的安装包 SHA-256")?)
     } else {
         None
     };
@@ -375,12 +374,14 @@ fn verify_bundle(app: &Path, expected_version: &str) -> Result<()> {
     ensure!(out.status.success(), "新版本 Info.plist 格式无效");
     let info: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     ensure!(
-        info["CFBundleIdentifier"].as_str() == Some(BUNDLE_ID),
+        info["CFBundleIdentifier"].as_str() == Some(BUNDLE_ID)
+            && info["CFBundleExecutable"].as_str() == Some("MailGull"),
         "应用标识符不匹配，已拒绝安装"
     );
     let found = info["CFBundleShortVersionString"].as_str().unwrap_or("");
+    let version = Version::parse(found);
     ensure!(
-        Version::parse(found) == Version::parse(expected_version),
+        version.is_some() && version == Version::parse(expected_version),
         "安装包版本（{found}）与发布标签（{expected_version}）不一致"
     );
     let sign = Command::new("/usr/bin/codesign")
@@ -389,12 +390,6 @@ fn verify_bundle(app: &Path, expected_version: &str) -> Result<()> {
         .output()
         .context("无法执行应用签名校验")?;
     ensure!(sign.status.success(), "新版本应用签名校验失败，已中止更新");
-    let _ = Command::new("/usr/bin/xattr")
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(app)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
     Ok(())
 }
 
@@ -414,17 +409,16 @@ impl Drop for StageGuard {
 
 fn download_and_verify(
     release: &Release,
-    token: &str,
     stage_parent: &Path,
     allow_local: bool,
     mut on_progress: impl FnMut(u64, u64) + Send,
 ) -> Result<(StageGuard, PathBuf)> {
     store::private_dir(stage_parent)?;
-    let stage = stage_parent.join(format!("v-{}-{}", release.version, model::unique()));
+    let stage = stage_parent.join(format!("release-{}", model::unique()));
     store::private_dir(&stage)?;
     let guard = StageGuard(Some(stage.clone()));
 
-    let expected_sha = fetch_expected_sha256(release, token, allow_local)?;
+    let expected_sha = fetch_expected_sha256(release, allow_local)?;
 
     let archive = stage.join(ASSET_NAME);
     let mut file = fs::OpenOptions::new()
@@ -439,7 +433,6 @@ fn download_and_verify(
 
     fetch_asset_following_once(
         &release.asset_url,
-        token,
         MAX_ARCHIVE_BYTES,
         allow_local,
         |chunk| {
@@ -459,7 +452,7 @@ fn download_and_verify(
     file.sync_all()?;
     drop(file);
 
-    ensure!(downloaded > 0, "下载的安装包为空");
+    ensure!(downloaded == total && total > 0, "安装包大小与发布信息不符");
     let digest: String = hasher
         .finalize()
         .iter()
@@ -525,6 +518,10 @@ while [ "$i" -lt 150 ]; do
     /bin/sleep 0.1
     i=$((i + 1))
 done
+if kill -0 "$pid" 2>/dev/null; then
+    /bin/rm -rf "$staged" "$work"
+    exit 1
+fi
 if /bin/mv "$target" "$backup"; then
     if /bin/mv "$staged" "$target"; then
         /bin/rm -rf "$backup" "$work"
@@ -573,7 +570,7 @@ pub fn download_and_install(
 ) -> Result<()> {
     let target = current_app_bundle()?;
     let updates_dir = store::base().join("updates");
-    let (mut guard, new_app) = download_and_verify(release, "", &updates_dir, false, on_progress)?;
+    let (mut guard, new_app) = download_and_verify(release, &updates_dir, false, on_progress)?;
     let stage_dir = guard.keep();
     if let Err(e) = spawn_swap_helper(std::process::id(), &target, &new_app, &stage_dir, true) {
         let _ = fs::remove_dir_all(&stage_dir);
@@ -588,10 +585,6 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
         thread,
     };
 
@@ -709,34 +702,39 @@ mod tests {
         fs::create_dir_all(&build_dir).unwrap();
         fs::create_dir_all(&install_dir).unwrap();
 
-        // Installed v0.1.0 bundle
-        let target_app = build_signed_dummy_app(&install_dir, "0.1.0");
-        // New v0.1.1 bundle zipped via ditto
-        let new_src = build_signed_dummy_app(&build_dir, "0.1.1");
-        let zip_path = tmp.join(ASSET_NAME);
-        assert!(
-            Command::new("/usr/bin/ditto")
-                .args(["-c", "-k", "--keepParent", "--norsrc"])
-                .arg(&new_src)
-                .arg(&zip_path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let zip_bytes = fs::read(&zip_path).unwrap();
+        let target_app = build_signed_dummy_app(&install_dir, "0.1.1");
+        // Release validation also feeds the actual ZIP and checksums into this
+        // isolated upgrade path. It never replaces or launches an installed app.
+        let supplied = std::env::var_os("MAILGULL_QA_ARCHIVE").map(PathBuf::from);
+        let zip_bytes = if let Some(archive) = &supplied {
+            fs::read(archive).unwrap()
+        } else {
+            let new_src = build_signed_dummy_app(&build_dir, CURRENT);
+            let zip_path = tmp.join(ASSET_NAME);
+            assert!(
+                Command::new("/usr/bin/ditto")
+                    .args(["-c", "-k", "--keepParent", "--norsrc"])
+                    .arg(&new_src)
+                    .arg(&zip_path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            fs::read(&zip_path).unwrap()
+        };
         let zip_sha: String = Sha256::digest(&zip_bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let sums_bytes = format!("{zip_sha}  {ASSET_NAME}\n").into_bytes();
+        let sums_bytes = if let Some(archive) = &supplied {
+            fs::read(archive.with_file_name(SUMS_NAME)).unwrap()
+        } else {
+            format!("{zip_sha}  {ASSET_NAME}\n").into_bytes()
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let base = format!("http://{addr}");
-        let api_saw_token = Arc::new(AtomicBool::new(false));
-        let cdn_leaked_token = Arc::new(AtomicBool::new(false));
-        let api_saw = api_saw_token.clone();
-        let cdn_leak = cdn_leaked_token.clone();
         let zip_clone = zip_bytes.clone();
         let sums_clone = sums_bytes.clone();
         let sha_clone = zip_sha.clone();
@@ -761,16 +759,14 @@ mod tests {
                         has_auth = true;
                     }
                 }
+                assert!(!has_auth, "Unexpected credentials on {path}");
                 match path {
                     "/latest" => {
-                        if has_auth {
-                            api_saw.store(true, Ordering::SeqCst);
-                        }
                         let body = serde_json::json!({
-                            "tag_name": "v0.1.1",
-                            "name": "MailGull v0.1.1",
+                            "tag_name": format!("v{CURRENT}"),
+                            "name": format!("MailGull v{CURRENT}"),
                             "body": "自动更新测试",
-                            "html_url": "https://github.com/imal1/MailGull/releases/tag/v0.1.1",
+                            "html_url": format!("https://github.com/imal1/MailGull/releases/tag/v{CURRENT}"),
                             "draft": false,
                             "prerelease": false,
                             "assets": [
@@ -813,9 +809,6 @@ mod tests {
                         .unwrap();
                     }
                     "/cdn-zip" => {
-                        if has_auth {
-                            cdn_leak.store(true, Ordering::SeqCst);
-                        }
                         write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -829,26 +822,17 @@ mod tests {
             }
         });
 
-        let release =
-            match check_at(&format!("{base}/latest"), "0.1.0", "test-token", true).unwrap() {
-                CheckResult::Available(r) => r,
-                other => panic!("expected available, got {other:?}"),
-            };
+        let release = match check_at(&format!("{base}/latest"), "0.1.1", true).unwrap() {
+            CheckResult::Available(r) => r,
+            other => panic!("expected available, got {other:?}"),
+        };
         let mut last_bytes = 0;
         let (mut guard, unpacked_app) =
-            download_and_verify(&release, "test-token", &stage_parent, true, |done, _| {
+            download_and_verify(&release, &stage_parent, true, |done, _| {
                 last_bytes = done;
             })
             .unwrap();
         assert_eq!(last_bytes, zip_bytes.len() as u64);
-        assert!(
-            api_saw_token.load(Ordering::SeqCst),
-            "API must receive token"
-        );
-        assert!(
-            !cdn_leaked_token.load(Ordering::SeqCst),
-            "CDN redirect MUST NOT receive token"
-        );
 
         // Spawn a short-lived dummy process so the swap helper genuinely waits for PID exit.
         let mut sleeper = Command::new("/bin/sleep").arg("0.2").spawn().unwrap();
@@ -860,8 +844,7 @@ mod tests {
         assert!(status.success(), "swap helper failed");
         server.join().unwrap();
 
-        // Confirm installed bundle is now 0.1.1 and valid.
-        verify_bundle(&target_app, "0.1.1").unwrap();
+        verify_bundle(&target_app, CURRENT).unwrap();
         assert!(!stage_dir.exists(), "stage dir should be cleaned up");
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -882,7 +865,7 @@ mod tests {
             asset_sha256: None,
             sums_url: None,
         };
-        assert!(download_and_verify(&missing, "", &stage_parent, true, |_, _| {}).is_err());
+        assert!(download_and_verify(&missing, &stage_parent, true, |_, _| {}).is_err());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -907,10 +890,11 @@ mod tests {
         });
         let mismatch = Release {
             asset_url: format!("http://{addr}/asset"),
+            asset_size: b"corrupted zip bytes".len() as u64,
             asset_sha256: Some("0".repeat(64)),
             ..missing
         };
-        let err = download_and_verify(&mismatch, "", &stage_parent, true, |_, _| {})
+        let err = download_and_verify(&mismatch, &stage_parent, true, |_, _| {})
             .err()
             .expect("mismatch must fail");
         assert!(err.to_string().contains("SHA-256"));
@@ -945,8 +929,13 @@ mod tests {
             data["assets"] = json!([{"name":ASSET_NAME,"url":"file:///invalid","size":size}]);
             assert!(parse_release(&data, "1.0.0").is_err());
         }
-        // Invalid token bytes must be rejected before connecting to GitHub.
-        assert!(check_at(LATEST_URL, CURRENT, "invalid\nheader", false).is_err());
+        data["tag_name"] = json!("v2.0.0-alpha/path");
+        assert!(
+            parse_release(&data, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("格式")
+        );
     }
 
     fn respond(replies: Vec<(u16, String)>) -> (String, thread::JoinHandle<()>) {
@@ -976,39 +965,54 @@ mod tests {
 
     #[test]
     fn release_failures_and_redirect_errors_propagate_without_leaking_credentials() {
-        for (code, token) in [
-            (401, ""),
-            (403, "sample"),
-            (404, ""),
-            (404, "sample"),
-            (503, "sample"),
-        ] {
+        for code in [401, 403, 404, 503] {
             let (url, server) = respond(vec![(code, "error".into())]);
-            let msg = check_at(&url, "1.0.0", token, true)
-                .unwrap_err()
-                .to_string();
-            assert!(msg.contains(&code.to_string()) && !msg.contains("sample"));
+            let msg = check_at(&url, "1.0.0", true).unwrap_err().to_string();
+            assert!(msg.contains(&code.to_string()) && !msg.contains("令牌"));
             server.join().unwrap();
         }
         for codes in [vec![403], vec![302, 502]] {
             let (url, server) = respond(codes.into_iter().map(|n| (n, String::new())).collect());
-            assert!(
-                fetch_asset_following_once(&url, "sample", 256, true, |_| panic!("error body"))
-                    .is_err()
-            );
+            assert!(fetch_asset_following_once(&url, 256, true, |_| panic!("error body")).is_err());
             server.join().unwrap();
         }
         let (url, server) = respond(vec![(200, "too long".into())]);
-        assert!(fetch_asset_following_once(&url, "", 2, true, |_| true).is_err());
+        assert!(fetch_asset_following_once(&url, 2, true, |_| true).is_err());
         server.join().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/unreachable", listener.local_addr().unwrap());
         drop(listener);
         assert!(
-            check_at(&url, "1.0.0", "", true)
+            check_at(&url, "1.0.0", true)
                 .unwrap_err()
                 .is::<native::TransportFailure>()
         );
+    }
+
+    #[test]
+    fn truncated_download_and_invalid_sums_are_rejected_and_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("mg-release-{}", model::unique()));
+        let (url, server) = respond(vec![(200, "empty".into()), (200, "short".into())]);
+        let meta = serde_json::json!({"tag_name":"v2.0.0","assets":[
+            {"name":ASSET_NAME,"url":url,"size":100,"digest":format!("sha256:{}", "c".repeat(64))},
+            {"name":SUMS_NAME,"url":url}]});
+        let CheckResult::Available(mut release) = parse_release(&meta, "0.1.0").unwrap() else {
+            unreachable!()
+        };
+        assert!(
+            fetch_expected_sha256(&release, true)
+                .unwrap_err()
+                .to_string()
+                .contains("校验文件")
+        );
+        release.sums_url = None;
+        let err = download_and_verify(&release, &dir, true, |_, _| {})
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("大小"));
+        assert!(dir.read_dir().unwrap().next().is_none());
+        fs::remove_dir(dir).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
@@ -1021,9 +1025,9 @@ mod tests {
         let CheckResult::Available(mut release) = parse_release(&meta, "0.1.0").unwrap() else {
             unreachable!()
         };
-        assert_eq!(fetch_expected_sha256(&release, "", true).unwrap(), digest);
+        assert_eq!(fetch_expected_sha256(&release, true).unwrap(), digest);
         release.asset_sha256 = Some("b".repeat(64));
-        assert!(fetch_expected_sha256(&release, "", true).is_err());
+        assert!(fetch_expected_sha256(&release, true).is_err());
         server.join().unwrap();
         assert!(current_app_bundle().is_err());
         assert!(download_and_install(&release, |_, _| panic!("unexpected download")).is_err());
@@ -1061,6 +1065,16 @@ mod tests {
         let plist = app.join("Contents/Info.plist");
         let original = fs::read_to_string(&plist)?;
         fs::write(&plist, original.replace(BUNDLE_ID, "test.invalid"))?;
+        assert!(
+            verify_bundle(&app, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("标识符")
+        );
+        fs::write(
+            &plist,
+            original.replace("<string>MailGull</string>", "<string>Unrelated</string>"),
+        )?;
         assert!(
             verify_bundle(&app, "1.0.0")
                 .unwrap_err()

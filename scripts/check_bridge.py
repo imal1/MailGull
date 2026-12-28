@@ -31,7 +31,7 @@ class Peer(BaseHTTPRequestHandler):
         if (self.headers.get("User-Agent") != "MailGullTest"
                 or self.headers.get("Accept") != "application/json"):
             self.reply(400, b"")
-        elif self.path == "/redirect" and self.headers.get("Authorization") == "Bearer fixture":
+        elif self.path == "/redirect" and "Authorization" not in self.headers:
             self.reply(302, b"", "/blocked")
         elif self.path == "/" and "Authorization" not in self.headers:
             self.reply(200, b"{}")

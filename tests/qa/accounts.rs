@@ -100,6 +100,7 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
         window.update(cx, |app, _, _| !app.editors.contains_key("mx_client")
             && !app.editors.contains_key("mx_tenant"))?
     );
+    render(window, Some("mail-outlook"), cx)?;
     choose(window, Action::Probe, cx)?;
     ensure!(window.update(cx, |app, _, cx| {
         app.read_server(cx).auth == Auth::Microsoft
@@ -111,18 +112,28 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
                 })
             })
     })?);
-    render(window, Some("mail-outlook"), cx)?;
     edit(window, "mx_email", "user@icloud.com", cx)?;
     choose(window, Action::Protocol(Receive::Pop3), cx)?;
     ensure!(window.update(cx, |app, _, cx| app.read_server(cx).receive
         == Receive::Imap
         && app.get("mx_in_user", cx) == "user")?);
     edit(window, "mx_email", "user@gmail.com", cx)?;
-    ensure!(window.update(cx, |app, _, cx| app.read_server(cx).auth == Auth::Google)?);
+    ensure!(
+        window.update(cx, |app, _, cx| app.read_server(cx).auth == Auth::Google
+            && !app.file_panel_open
+            && app.get("mx_password", cx).is_empty())?
+    );
+    render(window, Some("mail-gmail"), cx)?;
     choose(window, Action::GooglePassword, cx)?;
     ensure!(window.update(cx, |app, _, cx| app.read_server(cx).auth == Auth::Password)?);
+    render(window, Some("mail-gmail-password"), cx)?;
     edit(window, "mx_password", "dummy-credential", cx)?;
-    render(window, None, cx)?;
+    choose(window, Action::GooglePassword, cx)?;
+    ensure!(
+        window.update(cx, |a, _, cx| a.get("mx_password", cx).is_empty()
+            && a.read_server(cx).auth == Auth::Google
+            && !a.file_panel_open)?
+    );
     handle.update(cx, |_, w, cx| {
         w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
     })?;
@@ -540,6 +551,16 @@ fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
             == "https://myaccount.google.com/apppasswords"
     );
     edit(window, "mx_password", "aaaa bbbb cccc dddd", cx)?;
+    choose(window, Action::Separate, cx)?;
+    edit(window, "mx_smtp_password", "invalid", cx)?;
+    choose(window, Action::Submit, cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server
+            .result
+            .as_ref()
+            .is_some_and(|(bad, msg)| *bad && msg.contains("16 位"))
+    })?);
+    choose(window, Action::Separate, cx)?;
     choose(window, Action::Submit, cx)?;
     ensure!(window.update(cx, |a, _, _| {
         a.server.pending.is_none()

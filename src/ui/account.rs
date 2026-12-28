@@ -3,7 +3,7 @@ use mail::{Auth, Config, Credential, Provider, Receive, Tls};
 
 const FIELDS: &[(&str, &str)] = &[
     ("mx_email", "name@example.com"),
-    ("mx_password", "客户端授权码或邮箱密码"),
+    ("mx_password", "请输入授权码或专用密码"),
     ("mx_smtp_password", "发信专用密码或授权码"),
     ("mx_in_host", "收信服务器域名"),
     ("mx_out_host", "发信服务器域名"),
@@ -217,7 +217,7 @@ impl Mailbox {
         if !f.editing {
             names.push("mx_email");
         }
-        if f.advanced {
+        if f.advanced && (f.cfg.auth == Auth::Password || !f.cfg.client_id.is_empty()) {
             names.extend([
                 "mx_in_host",
                 "mx_in_port",
@@ -398,20 +398,28 @@ impl Mailbox {
             Auth::Microsoft => Credential::Microsoft,
             Auth::Password => {
                 let mut incoming = self.get("mx_password", cx);
+                let mut outgoing = self.get("mx_smtp_password", cx);
                 if cfg.provider == Provider::Google {
-                    incoming.retain(|ch| ch != ' ');
-                    ensure!(
-                        incoming.len() == 16 && incoming.bytes().all(|c| c.is_ascii_alphanumeric()),
-                        "请输入 Google 生成的 16 位应用专用密码"
-                    );
+                    let check = |password: &mut String| -> Result<()> {
+                        password.retain(|ch| ch != ' ');
+                        ensure!(
+                            password.len() == 16
+                                && password.bytes().all(|c| c.is_ascii_alphanumeric()),
+                            "请输入 Google 生成的 16 位应用专用密码"
+                        );
+                        Ok(())
+                    };
+                    check(&mut incoming)?;
+                    if cfg.separate_password {
+                        check(&mut outgoing)?;
+                    }
                 } else {
                     ensure!(!incoming.is_empty(), "请填写客户端授权码或密码");
+                    ensure!(
+                        !cfg.separate_password || !outgoing.is_empty(),
+                        "请填写 SMTP 密码或授权码"
+                    );
                 }
-                let outgoing = self.get("mx_smtp_password", cx);
-                ensure!(
-                    !cfg.separate_password || !outgoing.is_empty(),
-                    "请填写 SMTP 密码或授权码"
-                );
                 Credential::Password { incoming, outgoing }
             }
         };
@@ -444,7 +452,10 @@ impl Mailbox {
                 self.receive(address.clone(), Event::Connected(address), cx);
                 return;
             }
+            #[cfg(feature = "ui-tests")]
             Ok(None) => (false, "收发登录验证通过，未发信或保存凭据。".into()),
+            #[cfg(not(feature = "ui-tests"))]
+            Ok(None) => return,
             Err(e) => (true, e),
         };
         if self.popup == Some(Popup::Server) {
@@ -589,10 +600,10 @@ impl Mailbox {
                     p.muted,
                 ))
                 .child(text(
-                    if *save {
-                        "可关闭此面板。连接成功后会切换到该邮箱。"
-                    } else {
+                    if cfg!(feature = "ui-tests") && !*save {
                         "仅检查登录和收信权限，不发送邮件。"
+                    } else {
+                        "可关闭此面板。连接成功后会切换到该邮箱。"
                     },
                     12.,
                     p.muted,
@@ -673,6 +684,34 @@ impl Mailbox {
                 grid = grid.child(line);
             }
             body = body.child(grid);
+        }
+        if cfg.client_id.is_empty() {
+            match cfg.auth {
+                Auth::Google => {
+                    return body
+                        .child(medium("当前版本暂不支持 Google 网页登录", 14., p.ink))
+                        .child(text(
+                            "如果账号已开启两步验证，可尝试使用应用专用密码。",
+                            13.,
+                            p.muted,
+                        ))
+                        .child(text(
+                            "请勿在 MailGull 中输入 Google 登录密码。",
+                            13.,
+                            p.muted,
+                        ));
+                }
+                Auth::Microsoft => {
+                    return body
+                        .child(medium("当前版本暂不支持 Microsoft 网页登录", 14., p.ink))
+                        .child(text(
+                            "暂时无法添加此邮箱。你可以输入其他邮箱地址。",
+                            13.,
+                            p.muted,
+                        ));
+                }
+                Auth::Password => {}
+            }
         }
         let imap = cfg.receive == Receive::Imap;
         let mut modes = row().gap(px(6.)).child(pill(
@@ -779,8 +818,6 @@ impl Mailbox {
                 .child(medium(
                     if cfg.auth == Auth::Password {
                         "应用专用密码"
-                    } else if cfg.client_id.is_empty() {
-                        "当前版本暂不支持 Google 网页登录"
                     } else {
                         "通过浏览器登录 Google"
                     },
@@ -816,11 +853,7 @@ impl Mailbox {
         match cfg.auth {
             Auth::Microsoft => {
                 body = body.child(text(
-                    if cfg.client_id.is_empty() {
-                        "当前版本暂不支持 Microsoft 网页登录，无法添加此邮箱。"
-                    } else {
-                        "连接时将在浏览器中打开 Microsoft 登录页。"
-                    },
+                    "连接时将在浏览器中打开 Microsoft 登录页。",
                     13.,
                     p.ink,
                 ));
@@ -893,7 +926,15 @@ impl Mailbox {
                 cx,
             ));
         } else {
-            buttons = buttons.child(button("返回", Act::Close, p, cx));
+            buttons = if cfg.auth == Auth::Google {
+                buttons.child(primary(
+                    "使用应用专用密码",
+                    action(Action::GooglePassword),
+                    cx,
+                ))
+            } else {
+                buttons.child(button("返回", Act::Close, p, cx))
+            };
         }
         footer.child(buttons)
     }

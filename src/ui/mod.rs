@@ -27,6 +27,8 @@ use std::{
 use style::*;
 mod account;
 mod actions;
+#[cfg(feature = "ui-tests")]
+#[path = "../../tests/qa/bench.rs"]
 pub(crate) mod bench;
 mod compose;
 mod layout;
@@ -278,6 +280,7 @@ pub struct Mailbox {
     banner: Option<Banner>,
     banner_serial: u64,
     focus_after: Option<String>,
+    #[cfg(feature = "ui-tests")]
     perf: Option<bench::Perf>,
     narrow: bool,
     scroll: UniformListScrollHandle,
@@ -329,66 +332,71 @@ pub(crate) struct Startup {
     db: Store,
     db_path: PathBuf,
     settings: Settings,
+    #[cfg(feature = "ui-tests")]
     perf: bool,
     auto_update: bool,
 }
 impl Startup {
-    pub fn load(isolated: bool, perf: bool) -> Result<Self> {
-        let mut dir = if perf || isolated {
-            Directory {
-                active: LOCAL.into(),
-                accounts: vec![LOCAL.into()],
-            }
-        } else {
-            Directory::load().context("无法读取账号目录，原文件已保留")?
-        };
-        #[cfg(feature = "ui-tests")]
-        if isolated && !perf && std::env::args_os().any(|arg| arg == "--ui-test") {
-            qa::prepare(&mut dir)?;
-        }
-        let name = dir.active.clone();
-        let db_path = if perf {
-            bench::path()
-        } else {
-            account_path(&name)
-        };
-        if perf {
-            ensure!(db_path.is_file(), "请先创建合成邮件基准数据库");
-        }
-        let db = if perf {
-            Store::open(&db_path)
-        } else {
-            runtime::open_account(&name)
-        }
-        .context("无法打开本地邮箱")?;
+    pub fn load() -> Result<Self> {
+        let dir = Directory::load().context("无法读取账号目录，原文件已保留")?;
+        Self::open(dir, true)
+    }
+
+    fn open(dir: Directory, auto_update: bool) -> Result<Self> {
+        let name = &dir.active;
+        let db_path = account_path(name);
+        let db = runtime::open_account(name).context("无法打开本地邮箱")?;
         let settings = db.settings().context("无法读取账号设置")?;
-        ensure!(perf || settings.account == name, "账号与本地缓存不匹配");
-        if perf && settings.mail.is_some() {
-            ensure!(
-                db.get("fixture")?.as_deref() == Some("mixed-v2")
-                    && settings.account == "mailgull@example.test",
-                "仅允许使用合成普通邮箱基准数据"
-            );
-            dir.active = settings.account.clone();
-            dir.accounts = vec![dir.active.clone()];
-        }
+        ensure!(settings.account == *name, "账号与本地缓存不匹配");
         Ok(Self {
             dir,
             db,
             db_path,
             settings,
-            perf,
-            auto_update: !isolated && !perf,
+            #[cfg(feature = "ui-tests")]
+            perf: false,
+            auto_update,
         })
     }
 }
 impl Mailbox {
+    fn after_paint(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "ui-tests")]
+        if self.signal.is_some() && self.perf.is_some() {
+            return;
+        }
+        let Some((generation, _start)) = self.finish.take() else {
+            return;
+        };
+        let view = cx.weak_entity();
+        w.on_next_frame(move |_, cx| {
+            #[cfg(feature = "ui-tests")]
+            let elapsed = _start.elapsed().as_secs_f64() * 1000.;
+            #[cfg(feature = "ui-tests")]
+            native::trace(generation, false);
+            let _ = view.update(cx, |app, cx| {
+                if app.generation != generation {
+                    return;
+                }
+                if app.ai.action == Some(Assist::Interpret) && !app.ai.loading {
+                    if let Err(e) = app.ask(Assist::Overview, cx) {
+                        app.ai.output = e.to_string();
+                        app.ai.error = true;
+                    }
+                    cx.notify();
+                }
+                #[cfg(feature = "ui-tests")]
+                bench::record(app, elapsed, cx);
+            });
+        });
+    }
     pub fn new(window: &mut Window, cx: &mut Context<Self>, startup: Startup) -> Self {
         let Startup {
             dir,
             db,
             db_path,
             settings,
+            #[cfg(feature = "ui-tests")]
             perf,
             auto_update,
         } = startup;
@@ -397,6 +405,8 @@ impl Mailbox {
         let root = cx.focus_handle();
         root.focus(window, cx);
         let mut workers = BTreeMap::new();
+        #[cfg(not(feature = "ui-tests"))]
+        let perf = false;
         if !perf {
             for id in &dir.accounts {
                 #[cfg(feature = "ui-tests")]
@@ -465,6 +475,7 @@ impl Mailbox {
             banner: None,
             banner_serial: 0,
             focus_after: None,
+            #[cfg(feature = "ui-tests")]
             perf: perf.then(bench::Perf::new),
             narrow: false,
             scroll: UniformListScrollHandle::new(),
@@ -755,9 +766,11 @@ impl Mailbox {
             },
         )?;
         (self.unread, self.counts) = numbers;
-        if self.perf.is_none() {
-            native::badge(self.unread);
+        #[cfg(feature = "ui-tests")]
+        if self.perf.is_some() {
+            return Ok(());
         }
+        native::badge(self.unread);
         Ok(())
     }
     fn toast(&mut self, message: &str, bad: bool, undo: Option<i64>, cx: &mut Context<Self>) {

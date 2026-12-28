@@ -20,12 +20,12 @@ pub struct Store {
 const INDEX_SCHEMA:&str="CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(sender,recipients,cc,bcc,subject,body,files,tokenize='unicode61 remove_diacritics 2');
   CREATE VIRTUAL TABLE IF NOT EXISTS subject_search USING fts5(subject,tokenize='unicode61 remove_diacritics 2')";
 pub fn base() -> PathBuf {
-    std::env::var_os("MAILGULL_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-                .join("Library/Application Support/MailGull")
-        })
+    #[cfg(any(debug_assertions, test, feature = "ui-tests"))]
+    if let Some(path) = std::env::var_os("MAILGULL_HOME") {
+        return path.into();
+    }
+    PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+        .join("Library/Application Support/MailGull")
 }
 pub fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -186,13 +186,13 @@ impl Store {
     // mailbox contiguously if the volume can hold SQLite's temporary copy.
     // Every step is transactional. Interrupted maintenance never invalidates
     // the already committed mail or the search index.
-    pub fn optimize_search(&self) -> Result<bool> {
+    pub fn optimize_search(&mut self) -> Result<bool> {
         ensure!(self.conn.is_autocommit(), "请在当前写入完成后优化索引");
         let start = USER_ACTIVITY.load(Ordering::Relaxed);
         self.conn.progress_handler(
             5000,
             Some(move || USER_ACTIVITY.load(Ordering::Relaxed) != start),
-        );
+        )?;
         let result = (|| -> rusqlite::Result<bool> {
             self.conn
                 .execute("INSERT INTO search(search) VALUES('optimize')", [])?;
@@ -214,7 +214,7 @@ impl Store {
                 .execute_batch("VACUUM; PRAGMA wal_checkpoint(PASSIVE)")?;
             Ok(true)
         })();
-        self.conn.progress_handler(0, None::<fn() -> bool>);
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
         match result {
             Ok(compacted) => Ok(compacted),
             Err(err)

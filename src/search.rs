@@ -40,7 +40,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -110,6 +110,7 @@ pub struct Index {
     rebuilt: String,
     cache: RefCell<VecDeque<(String, Mask)>>,
     cancelled: Option<(Arc<AtomicU64>, u64)>,
+    in_match: Arc<AtomicBool>,
 }
 #[derive(Debug, Default, Clone)]
 pub struct Page {
@@ -142,8 +143,23 @@ impl Index {
         })?;
         Ok(index)
     }
-    pub fn cancel_when_changed(&mut self, serial: Arc<AtomicU64>, expected: u64) {
+    pub fn cancel_when_changed(
+        &mut self,
+        db: &mut Store,
+        serial: Arc<AtomicU64>,
+        expected: u64,
+    ) -> Result<()> {
+        // Install the hook before borrowing the connection for the read transaction.
+        let active = self.in_match.clone();
+        let generation = serial.clone();
+        db.conn.progress_handler(
+            4096,
+            Some(move || {
+                active.load(Ordering::Relaxed) && generation.load(Ordering::Acquire) != expected
+            }),
+        )?;
         self.cancelled = Some((serial, expected));
+        Ok(())
     }
     fn check(&self) -> Result<()> {
         if let Some((generation, want)) = &self.cancelled {
@@ -537,17 +553,9 @@ impl Index {
         };
         // A header scan with no matches can run many SQLite steps before
         // yielding a row. Interrupt only this read, outside metadata refresh.
-        if let Some((serial, expected)) = &self.cancelled {
-            let (serial, expected) = (serial.clone(), *expected);
-            db.conn.progress_handler(
-                4096,
-                Some(move || serial.load(Ordering::Acquire) != expected),
-            );
-        }
+        self.in_match.store(true, Ordering::Relaxed);
         let matching = self.eval(&scope, expr, thread_wide);
-        if self.cancelled.is_some() {
-            db.conn.progress_handler(0, None::<fn() -> bool>);
-        }
+        self.in_match.store(false, Ordering::Relaxed);
         let mut result = matching?;
         result.merge(&scope.visible, false);
         Ok(result)

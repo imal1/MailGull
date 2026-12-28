@@ -9,6 +9,7 @@ fn main() {
     let sdk = String::from_utf8(sdk.stdout).unwrap();
     let bridge = if std::env::var_os("CARGO_FEATURE_UI_TESTS").is_some() {
         println!("cargo:rerun-if-changed=tests/qa/isolated.m");
+        println!("cargo:rerun-if-changed=tests/qa/trace.m");
         "tests/qa/isolated.m"
     } else {
         "src/mac.m"

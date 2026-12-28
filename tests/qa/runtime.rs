@@ -15,6 +15,7 @@ fn isolated_account_directory() -> Result<()> {
                 "--nocapture",
             ])
             .env(CHILD, &root)
+            .env("HOME", &root)
             .env("MAILGULL_HOME", &root)
             .output()?;
         fs::remove_dir_all(&root)?;
@@ -32,7 +33,7 @@ fn isolated_account_directory() -> Result<()> {
     let empty = Directory::load()?;
     assert_eq!(empty.active, LOCAL);
     assert_eq!(empty.accounts, [LOCAL]);
-    crate::ui::Startup::load(false, false)?;
+    crate::ui::Startup::load()?;
     let local = open_account(LOCAL)?;
     assert!(local.ids("SELECT id FROM mail", [])?.is_empty());
     assert_eq!(local.settings()?.account, LOCAL);
@@ -70,7 +71,7 @@ fn isolated_account_directory() -> Result<()> {
     assert!(open_account(name).is_err());
     worker_failures(name, &local)?;
     fs::write(&path, b"{malformed")?;
-    assert!(crate::ui::Startup::load(false, false).is_err());
+    assert!(crate::ui::Startup::load().is_err());
     assert!(Directory::load().is_err());
     assert_eq!(fs::read(path)?, b"{malformed");
     Ok(())

@@ -6,12 +6,12 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/target/coverage"
 export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
 export CARGO_TERM_COLOR=never
-unset MAILGULL_BENCH_DB MAILGULL_VARIETY MAILGULL_TRACE_GATE
+unset MAILGULL_BENCH_DB MAILGULL_VARIETY MAILGULL_TRACE_GATE MAILGULL_QA_ARCHIVE MAILGULL_QA_PLATFORM MAILGULL_QA_PORTS
 output="$PWD/reports/coverage"
 mkdir -p "$CARGO_TARGET_DIR" "$output"
 work="$(mktemp -d "$PWD/target/coverage-run.XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
-rm -f "$output"/{lcov.info,lines.json,tests.log,tests.json,ui.log,protocols.json,visual.json,webkit.json}
+rm -f "$output"/{lcov.info,lines.json,tests.log,tests.json,ui.log,protocols.json,visual.json,webkit.json,startup.json}
 
 # Never reuse profiles from a different checkout, test selection or build.
 cargo llvm-cov clean --workspace --locked
@@ -32,12 +32,10 @@ tests = [{"name": name, "status": "passed"} for name in dict.fromkeys(names)]
 (output / "tests.json").write_text(json.dumps(tests, indent=2))
 PYTHON
 
-cargo build --locked --bin mailgull
-mkdir "$work/home"
-MAILGULL_HOME="$work/home" "$CARGO_TARGET_DIR/debug/mailgull" --self-check
 python3 scripts/check_bridge.py --coverage-dir "$work"
 python3 scripts/check_webkit.py --coverage-dir "$work"
 cargo build --locked --features ui-tests --bin mailgull
+python3 scripts/check_startup.py --output "$output/startup.json"
 python3 scripts/check_protocols.py --work-dir "$work" 2>&1 | tee "$output/ui.log"
 python3 - "$work/reports" "$output/ui.log" <<'PYTHON'
 import json
@@ -49,7 +47,7 @@ reports, log = map(Path, sys.argv[1:])
 visual = json.loads((reports / "visual.json").read_text())
 frames = set(re.findall(r"^rendered ([a-z0-9-]+) \(", log.read_text(), re.M))
 images = {p.stem for p in (reports / "screens").glob("*.png") if p.stat().st_size > 0}
-if visual["status"] != "passed" or len(frames) < 35 or len(frames) != visual["screens"] or frames != images:
+if visual["status"] != "passed" or len(frames) < 37 or not {"mail-gmail", "mail-gmail-password", "mail-outlook"} <= frames or len(frames) != visual["screens"] or frames != images:
     raise SystemExit("Incomplete Metal UI run")
 visual["frames"] = sorted(frames)
 (reports / "visual.json").write_text(json.dumps(visual, indent=2))

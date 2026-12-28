@@ -12,6 +12,8 @@ impl Home {
     fn app(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mailgull"));
         cmd.current_dir(&self.0)
+            .env("HOME", &self.0)
+            .env("CFFIXED_USER_HOME", &self.0)
             .env("MAILGULL_HOME", &self.0)
             .env("MAILGULL_BENCH_DB", self.0.join("missing.sqlite"));
         cmd
@@ -26,23 +28,39 @@ impl Drop for Home {
 #[test]
 fn retired_shortcut_never_opens_the_default_mailbox() -> Result<()> {
     let home = Home::new()?;
-    let output = home.app().arg("--demo").output()?;
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8(output.stderr)?.contains("已停用"));
-    assert_eq!(fs::read_dir(&home.0)?.count(), 0);
+    for flag in ["--demo", "--unused"] {
+        let output = home.app().arg(flag).output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8(output.stderr)?.contains("已停用"));
+        assert_eq!(fs::read_dir(&home.0)?.count(), 0);
+    }
     Ok(())
 }
 
+#[cfg(not(feature = "ui-tests"))]
+#[test]
+fn production_rejects_diagnostics_before_opening_a_mailbox() -> Result<()> {
+    let home = Home::new()?;
+    for flag in [
+        "--self-check",
+        "--ui-test",
+        "--bench-ui",
+        "--bench-offscreen",
+    ] {
+        let output = home.app().arg(flag).output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(fs::read_dir(&home.0)?.count(), 0);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ui-tests")]
 #[test]
 fn diagnostics_require_an_explicit_empty_home() -> Result<()> {
     let home = Home::new()?;
     let dir = home.0.join("accounts.json");
     fs::write(&dir, "preserve me")?;
-    let mut flags = vec!["--self-check"];
-    if cfg!(feature = "ui-tests") {
-        flags.push("--ui-test");
-    }
-    for flag in flags {
+    for flag in ["--self-check", "--ui-test"] {
         for absent in [false, true] {
             let mut cmd = home.app();
             if absent {
@@ -68,7 +86,7 @@ fn single_instance_lock_preserves_the_original_owner() -> Result<()> {
         unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
         0
     );
-    let output = home.app().output()?;
+    let output = home.app().arg("-psn_0_1").output()?;
     assert!(String::from_utf8(output.stderr)?.contains("已在运行"));
     assert_eq!(fs::read_to_string(path)?, "prior owner");
     assert!(!home.0.join("accounts").exists());
@@ -78,10 +96,13 @@ fn single_instance_lock_preserves_the_original_owner() -> Result<()> {
 #[test]
 fn failed_startup_never_creates_a_benchmark_database_or_truncates_a_directory() -> Result<()> {
     let home = Home::new()?;
-    let output = home.app().arg("--bench-ui").output()?;
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr)?.contains("基准数据库"));
-    assert_eq!(fs::read_dir(&home.0)?.count(), 0);
+    #[cfg(feature = "ui-tests")]
+    {
+        let output = home.app().arg("--bench-ui").output()?;
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8(output.stderr)?.contains("基准数据库"));
+        assert_eq!(fs::read_dir(&home.0)?.count(), 0);
+    }
     let path = home.0.join("instance.lock");
     fs::create_dir(&path)?;
     let output = home.app().output()?;
@@ -95,6 +116,20 @@ fn failed_startup_never_creates_a_benchmark_database_or_truncates_a_directory() 
     Ok(())
 }
 
+#[cfg(feature = "ui-tests")]
+#[test]
+fn damaged_account_directory_uses_the_isolated_startup_alert() -> Result<()> {
+    let home = Home::new()?;
+    let accounts = home.0.join("accounts.json");
+    fs::write(&accounts, "broken directory")?;
+    let output = home.app().env("MAILGULL_QA_PLATFORM", "1").output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(fs::read_to_string(home.0.join("qa-startup-error"))?.contains("原文件已保留"));
+    assert_eq!(fs::read_to_string(accounts)?, "broken directory");
+    Ok(())
+}
+
+#[cfg(feature = "ui-tests")]
 #[test]
 fn benchmark_will_not_open_an_unmarked_protocol_database() -> Result<()> {
     use mailgull::{

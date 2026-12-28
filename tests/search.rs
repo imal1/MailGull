@@ -128,7 +128,7 @@ fn gmail_syntax() -> Result<()> {
 #[test]
 fn index_refresh_cancel_and_page() -> Result<()> {
     use std::sync::{Arc, atomic::AtomicU64};
-    let (db, mut ix) = fixture()?;
+    let (mut db, mut ix) = fixture()?;
     let first = ix.page(&db, "", Sort::Recent, 0, 1)?;
     let second = ix.page(&db, "", Sort::Recent, 1, 1)?;
     assert_eq!(first.total, 2);
@@ -141,8 +141,19 @@ fn index_refresh_cancel_and_page() -> Result<()> {
         ix.page(&db, "in:anywhere 发票", Sort::Recent, 0, 50)?.total,
         2
     );
-    ix.cancel_when_changed(Arc::new(AtomicU64::new(2)), 1);
+    let serial = Arc::new(AtomicU64::new(2));
+    ix.cancel_when_changed(&mut db, serial.clone(), 1)?;
     assert!(ix.page(&db, "", Sort::Recent, 0, 50).is_err());
+    // A superseded request must not interrupt the next refresh or an unrelated query.
+    assert_eq!(
+        db.ids("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<5000) SELECT max(i) FROM seq", [])?,
+        [5000]
+    );
+    ix.cancel_when_changed(&mut db, serial, 2)?;
+    assert_eq!(
+        ix.page(&db, "in:anywhere 发票", Sort::Recent, 0, 50)?.total,
+        2
+    );
     Ok(())
 }
 #[test]
@@ -607,7 +618,7 @@ fn concurrent_sync_is_atomic_and_cached_hits_expire_after_wal_commit() -> Result
 
 #[test]
 fn frequent_postings_match_fts_after_append_replace_delete_and_rebuild() -> Result<()> {
-    let db = Store::memory()?;
+    let mut db = Store::memory()?;
     let letter = |i: usize, body: &str| Message {
         uid: format!("unique-{i}"),
         thread: format!("thread-{i}"),

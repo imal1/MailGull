@@ -89,7 +89,7 @@ def compare_copies(binary):
 
 def main():
     args = argparse.ArgumentParser()
-    args.add_argument("--visible", action="store_true", help="Requires an unlocked display and a production package")
+    args.add_argument("--visible", action="store_true", help="Requires an unlocked display and the ui-tests build")
     args.add_argument("--built", action="store_true", help="Reuse a release binary just built with ui-tests")
     args.add_argument("--runs", type=int, default=3)
     args.add_argument("--pairs", action="store_true", help="Also compare fresh APFS copies with and without frequent-term postings")
@@ -99,14 +99,13 @@ def main():
     REPORTS.mkdir(exist_ok=True)
     if not DATA.is_file():
         raise SystemExit("Run cargo run --release --example bench -- 100000 first")
+    if not opts.built:
+        os.environ["CARGO_ENCODED_RUSTFLAGS"] = release_flags()
+        subprocess.run(["cargo","build","--locked","--release","--features","ui-tests","--bin","mailgull"], check=True)
+    binary = ROOT / "target/release/mailgull"
     if opts.visible:
-        binary = ROOT / "dist/MailGull.app/Contents/MacOS/MailGull"
         flag, name, tag = "--bench-ui", "ui.json", "display"
     else:
-        if not opts.built:
-            os.environ["CARGO_ENCODED_RUSTFLAGS"] = release_flags()
-            subprocess.run(["cargo","build","--locked","--release","--features","ui-tests","--bin","mailgull"], check=True)
-        binary = ROOT / "target/release/mailgull"
         flag, name, tag = "--bench-offscreen", "gpu-offscreen.json", "offscreen"
     summary = REPORTS / f"{tag}-runs.json"
     summary.unlink(missing_ok=True)

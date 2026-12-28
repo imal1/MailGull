@@ -1,0 +1,140 @@
+{
+  "accesskit 0.25.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-MIT"
+  },
+  "accesskit_consumer 0.39.3": {
+    "text": "MIT.txt",
+    "source": "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT"
+  },
+  "accesskit_macos 0.27.3": {
+    "text": "MIT.txt",
+    "source": "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT"
+  },
+  "block2 0.6.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md"
+  },
+  "dispatch2 0.3.1": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
+  },
+  "encodify 1.0.4": {
+    "text": "MIT.txt",
+    "source": "https://github.com/stalwartlabs/encodify/blob/5f13409ab8878bb5850e708b2f062a1d65b4139f/LICENSES/MIT.txt"
+  },
+  "hashify 0.3.3": {
+    "text": "MIT.txt",
+    "source": "https://github.com/stalwartlabs/hashify/blob/fd8e83e022932762ed08f4c52d9e826418458630/LICENSES/MIT.txt"
+  },
+  "lyon_geom 1.0.20": {
+    "text": "MIT-lyon.txt",
+    "source": "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
+  },
+  "lyon_path 1.0.19": {
+    "text": "MIT-lyon.txt",
+    "source": "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT"
+  },
+  "mail-builder 2.0.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/stalwartlabs/mail-builder/blob/2c2a28e3b43bac674863dccfcbf000238fdd13f4/LICENSES/MIT.txt"
+  },
+  "mail-parser 1.1.1": {
+    "text": "MIT.txt",
+    "source": "https://github.com/stalwartlabs/mail-parser/blob/1cb35fcb9f50ca0949d05fbd679017aff5e512c6/LICENSES/MIT.txt"
+  },
+  "objc-sys 0.3.5": {
+    "text": "MIT-objc2.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt"
+  },
+  "objc2 0.5.3": {
+    "text": "MIT-objc2.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt"
+  },
+  "objc2 0.6.5": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
+  },
+  "objc2-app-kit 0.2.2": {
+    "text": "MIT-objc2.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt"
+  },
+  "objc2-app-kit 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-core-foundation 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-core-graphics 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-core-text 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-core-video 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-encode 4.1.0": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+  },
+  "objc2-foundation 0.2.2": {
+    "text": "MIT-objc2.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt"
+  },
+  "objc2-foundation 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-metal 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-quartz-core 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-security 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-uniform-type-identifiers 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "objc2-user-notifications 0.3.2": {
+    "text": "MIT.txt",
+    "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+  },
+  "pathfinder_geometry 0.5.1": {
+    "text": "MIT.txt",
+    "source": "https://crates.io/crates/pathfinder_geometry/0.5.1",
+    "copyright": "Copyright © 2019 The Pathfinder Project Developers.\nCopyright © 2020 The Pathfinder Project Developers."
+  },
+  "pathfinder_simd 0.5.7": {
+    "text": "MIT-pathfinder.txt",
+    "source": "https://github.com/servo/pathfinder/blob/c1baff34ca00e0fa77d9f5ca015dbbdc0b5268c0/LICENSE-MIT",
+    "copyright": "Copyright © 2019 The Pathfinder Project Developers."
+  },
+  "profiling 1.0.18": {
+    "text": "MIT-profiling.txt",
+    "source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT"
+  },
+  "profiling-procmacros 1.0.18": {
+    "text": "MIT-profiling.txt",
+    "source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT"
+  },
+  "seahash 4.1.0": {
+    "text": "MIT.txt",
+    "source": "https://gitlab.redox-os.org/redox-os/seahash/-/blob/94b632aeac099031c373599313d5b5f0acbbaec0/Cargo.toml"
+  },
+  "taffy 0.16.1": {
+    "text": "MIT-taffy.txt",
+    "source": "https://github.com/DioxusLabs/taffy/blob/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE"
+  }
+}

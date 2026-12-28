@@ -6,7 +6,6 @@
 #import <Quartz/Quartz.h>
 #import <PDFKit/PDFKit.h>
 #import <libxml/HTMLparser.h>
-#import <os/signpost.h>
 
 static NSString *str(const char *c) {
     return c ? [NSString stringWithUTF8String:c] ?: @"" : @"";
@@ -80,14 +79,13 @@ int mg_http(const char *method,const char *url,const char *token,const char *typ
         return delegate.error ? -(int)labs(delegate.error.code) : delegate.status;
     }
 }
-int mg_fetch(const char *url,const char *token,const char *accept,const char *agent,
+int mg_fetch(const char *url,const char *accept,const char *agent,
              Receiver receive,void *ctx,char **location,bool local) {
     @autoreleasepool {
         NSURL *target = [NSURL URLWithString:str(url)];
         if (!target) return -1;
         NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:target];
         r.HTTPMethod = @"GET";
-        if (token && token[0]) [r setValue:[@"Bearer " stringByAppendingString:str(token)] forHTTPHeaderField:@"Authorization"];
         if (accept && accept[0]) [r setValue:str(accept) forHTTPHeaderField:@"Accept"];
         if (agent && agent[0]) [r setValue:str(agent) forHTTPHeaderField:@"User-Agent"];
         if ([target.host.lowercaseString isEqualToString:@"api.github.com"])
@@ -302,14 +300,6 @@ char *mg_pdf(const uint8_t *data,size_t n){
         return copyString(text);
     }
 }
-void mg_trace(uint64_t number,bool start) {
-    static os_log_t log;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{log=os_log_create("app.mailgull.mac", OS_LOG_CATEGORY_POINTS_OF_INTEREST);});
-    if(start)os_signpost_interval_begin(log,number,"MailSearch");
-    else os_signpost_interval_end(log,number,"MailSearch");
-}
-
 #import <sqlite3.h>
 
 // Use the same FTS5 tokenizer and position stream for both directions of

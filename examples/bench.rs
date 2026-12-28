@@ -23,7 +23,7 @@ fn main() -> Result<()> {
         .transpose()?
         .unwrap_or(100000usize);
     let path = PathBuf::from("target").join(format!("perf-{n}.sqlite"));
-    let db = Store::open(&path)?;
+    let mut db = Store::open(&path)?;
     let existing = db.ids("SELECT count(*) FROM mail", [])?[0] as usize;
     if existing == 0 {
         db.set("fixture", "mixed-v2")?;

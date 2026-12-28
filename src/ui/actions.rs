@@ -1147,7 +1147,7 @@ impl Mailbox {
                     );
                     self.status = "正在导入本地邮件…".into();
                     let (tx, account) = (self.tx.clone(), self.account().to_string());
-                    self.launch(move |db| {
+                    self.launch(move |mut db| {
                         let mut last = Instant::now();
                         let report = mime::import_with_progress(&db, &files, |stats| {
                             if last.elapsed() >= Duration::from_millis(1200) {
@@ -1182,7 +1182,7 @@ impl Mailbox {
             }
             Act::Rebuild => {
                 self.status = "正在重建邮件索引…".into();
-                self.launch(|db| {
+                self.launch(|mut db| {
                     db.rebuild_index()?;
                     db.optimize_search()?;
                     db.integrity()?;
