@@ -58,6 +58,9 @@ static NSURL *opened;
 +(Dialog *)sharedWorkspace { return [self new]; }
 -(BOOL)openURL:(NSURL *)url { opened = url; return YES; }
 -(void)addButtonWithTitle:(NSString *)label { assert(label.length > 0); }
+-(void)beginWithCompletionHandler:(void (^)(NSModalResponse))completion {
+    completion([self runModal]);
+}
 -(NSModalResponse)runModal {
     if (_title) {
         assert(!_canChooseDirectories);
@@ -143,6 +146,9 @@ static UNNotificationRequest *lastRequest;
 #undef NSSavePanel
 #undef NSOpenPanel
 
+static void panelResult(void *ctx, char *value) {
+    *(char **)ctx = value;
+}
 static bool receive(void *ctx, const uint8_t *bytes, size_t len, int status) {
     assert(status == 200);
     [(__bridge NSMutableData *)ctx appendBytes:bytes length:len];
@@ -237,12 +243,17 @@ int main(int argc, const char *argv[]) {
         free(out);
         assert(mg_secret("bridge-test", "", NULL, 2) == 0 && !saved);
         cancelled = true;
-        assert(!mg_save("mail.eml") && !mg_pick("single", true));
+        out = "pending";
+        mg_save("mail.eml", &out, panelResult);
+        assert(!out);
+        out = "pending";
+        mg_pick("single", true, &out, panelResult);
+        assert(!out);
         cancelled = false;
-        out = mg_pick("multiple", false);
+        mg_pick("multiple", false, &out, panelResult);
         assert([str(out) containsString:@"mail.eml"]);
         free(out);
-        out = mg_save("mail.eml");
+        mg_save("mail.eml", &out, panelResult);
         assert(!strcmp(out, "/tmp/mail.eml"));
         free(out);
         assert(mg_open_url("https://example.test/mail") && [opened.host isEqual:@"example.test"]);

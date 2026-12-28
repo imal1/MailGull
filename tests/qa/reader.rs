@@ -60,9 +60,11 @@ async fn read(window: Handle, rx: &async_channel::Receiver<()>, cx: &mut AsyncAp
     ensure!(std::fs::read(preview)? == [1; 8]);
     let saved = home.join("part-1.txt");
     action(window, Act::File(id, 1, true), cx)?;
+    wait_for(window, cx, "cancel save", |a| !a.file_panel_open).await?;
     ensure!(!saved.exists());
     std::fs::write(home.join("qa-allow-save"), b"yes")?;
     action(window, Act::File(id, 1, true), cx)?;
+    wait_for(window, cx, "save attachment", |a| !a.file_panel_open).await?;
     ensure!(std::fs::read(saved)? == [1; 8]);
     reject(window, Act::File(id, 100, true), "附件不可用", cx)?;
     let (key, due) = window.update(cx, |a, _, _| -> Result<_> {

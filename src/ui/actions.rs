@@ -438,27 +438,48 @@ impl Mailbox {
         self.toast(&format!("已更新 {} 封邮件", ids.len()), false, None, cx);
         Ok(())
     }
-    fn message_file(&self, id: i64, slot: usize, save: bool) -> Result<Option<PathBuf>> {
+    // Start AppKit work only after GPUI has released the event's mutable App
+    // borrow. Never apply a late selection to another account or a closed window.
+    pub(super) fn file_panel<T: 'static>(
+        &mut self,
+        w: &Window,
+        cx: &mut Context<Self>,
+        panel: impl Future<Output = T> + 'static,
+        apply: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
+    ) {
+        if self.file_panel_open {
+            return;
+        }
+        self.file_panel_open = true;
+        let account = self.account().to_owned();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = panel.await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.file_panel_open = false;
+                if app.account() == account
+                    && let Err(e) = apply(app, result, w, cx)
+                {
+                    app.toast(&e.to_string(), true, None, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn message_file(&self, id: i64, slot: usize) -> Result<PathBuf> {
         let m = self.db.message(id)?;
         let part = m.parts.get(slot).context("附件不可用")?;
         let name = mime::safe_name(&part.name);
-        let path = if save {
-            let Some(path) = native::save(&name) else {
-                return Ok(None);
-            };
-            path
-        } else {
-            let dir = account_path(self.account())
-                .parent()
-                .context("无效账号目录")?
-                .join("attachments")
-                .join(format!("{id}-{slot}"));
-            mailgull::store::private_dir(&dir)?;
-            dir.join(name)
-        };
+        let dir = account_path(self.account())
+            .parent()
+            .context("无效账号目录")?
+            .join("attachments")
+            .join(format!("{id}-{slot}"));
+        mailgull::store::private_dir(&dir)?;
+        let path = dir.join(name);
         let data = self.db.attachment(id, slot)?;
         native::write_attachment(&path, &data)?;
-        Ok(Some(path))
+        Ok(path)
     }
     fn schedule(&mut self, ts: i64, cx: &mut Context<Self>) -> Result<()> {
         ensure!(self.uploading.is_none(), "正在同步草稿，请稍候再发送");
@@ -753,7 +774,7 @@ impl Mailbox {
             return Ok(());
         }
         match a {
-            Act::Server(a) => self.server_action(a, cx)?,
+            Act::Server(a) => self.server_action(a, w, cx)?,
             Act::Collapse => self.collapsed = !self.collapsed,
             Act::ToggleMore => self.more = !self.more,
             Act::Nav(folder) => {
@@ -1116,15 +1137,15 @@ impl Mailbox {
                     !std::env::args_os().any(|arg| arg == "--ui-test"),
                     "自动化测试中不允许登录真实账号"
                 );
-                let Some(path) = native::pick("选择 Google OAuth 桌面应用的客户端 JSON", true)
-                    .into_iter()
-                    .next()
-                else {
-                    return Ok(());
-                };
-                self.popup = None;
-                self.status = "等待 Google 授权…".into();
-                self.launch(move |_| Ok(Event::Connected(oauth::authorize(&path)?)));
+                self.file_panel(w, cx, account::google_client(), |app, selection, _, _| {
+                    if let Some(path) = selection {
+                        ensure!(app.server.pending.is_none(), "正在验证邮箱，请稍后再试");
+                        app.popup = None;
+                        app.status = "等待 Google 授权…".into();
+                        app.launch(move |_| Ok(Event::Connected(oauth::authorize(&path)?)));
+                    }
+                    Ok(())
+                });
             }
             Act::Disconnect => {
                 ensure!(self.server.pending.is_none(), "正在验证邮箱，请稍后再断开");
@@ -1143,8 +1164,12 @@ impl Mailbox {
                 self.toast("已断开授权，本机缓存保留", false, None, cx);
             }
             Act::Import => {
-                let files = native::pick("选择 EML 或 MBOX 邮件文件", false);
-                self.execute(Act::ImportFiles(files), w, cx)?;
+                self.file_panel(
+                    w,
+                    cx,
+                    native::pick("选择 EML 或 MBOX 邮件文件", false),
+                    |app, files, w, cx| app.execute(Act::ImportFiles(files), w, cx),
+                );
             }
             Act::ImportFiles(files) => {
                 if !files.is_empty() {
@@ -1221,9 +1246,7 @@ impl Mailbox {
                 let mut d = mime::response(m, &self.settings, all, forward);
                 if forward {
                     for slot in 0..m.parts.len() {
-                        if let Some(path) = self.message_file(m.id, slot, false)? {
-                            d.files.push(path);
-                        }
+                        d.files.push(self.message_file(m.id, slot)?);
                     }
                 }
                 self.compose(d, cx)?;
@@ -1269,9 +1292,7 @@ impl Mailbox {
                         d.in_reply_to = reference.trim_matches(['<', '>']).to_owned();
                     }
                     for slot in 0..m.parts.len() {
-                        if let Some(path) = self.message_file(id, slot, false)? {
-                            d.files.push(path);
-                        }
+                        d.files.push(self.message_file(id, slot)?);
                     }
                     self.compose(d, cx)?;
                     self.persist_draft(cx)?;
@@ -1397,8 +1418,18 @@ impl Mailbox {
                 }
             }
             Act::Attach => {
-                let files = native::pick("添加附件", false);
-                self.execute(Act::AddFiles(files), w, cx)?;
+                let draft = self.draft.as_ref().context("请先打开撰写面板")?.id.clone();
+                self.file_panel(
+                    w,
+                    cx,
+                    native::pick("添加附件", false),
+                    move |app, files, w, cx| {
+                        if !files.is_empty() && app.draft.as_ref().is_some_and(|d| d.id == draft) {
+                            app.execute(Act::AddFiles(files), w, cx)?;
+                        }
+                        Ok(())
+                    },
+                );
             }
             Act::AddFiles(files) => {
                 let d = self.draft.as_mut().context("请先打开撰写面板")?;
@@ -1504,14 +1535,17 @@ impl Mailbox {
                 }
             }
             Act::MoreFiles => self.show_files = !self.show_files,
-            Act::File(id, slot, save) => {
-                if let Some(p) = self.message_file(id, slot, save)? {
-                    if save {
-                        self.toast("附件已保存", false, None, cx);
-                    } else {
-                        native::preview(&p);
+            Act::File(id, slot, false) => native::preview(&self.message_file(id, slot)?),
+            Act::File(id, slot, true) => {
+                let m = self.db.message(id)?;
+                let name = mime::safe_name(&m.parts.get(slot).context("附件不可用")?.name);
+                self.file_panel(w, cx, native::save(name), move |app, path, _, cx| {
+                    if let Some(path) = path {
+                        native::write_attachment(&path, &app.db.attachment(id, slot)?)?;
+                        app.toast("附件已保存", false, None, cx);
                     }
-                }
+                    Ok(())
+                });
             }
             Act::ToggleSplit => {
                 self.settings.split = !self.settings.split;

@@ -508,12 +508,21 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
     view.update(&mut context, |a, w, cx| {
         assert!(a.banner.is_none());
         a.perform(Act::Login, w, cx);
+        assert!(a.file_panel_open);
+        a.perform(Act::Import, w, cx);
+    })?;
+    wait(&mut context, |a| !a.file_panel_open)?;
+    view.update(&mut context, |a, w, cx| {
         assert!(a.status.is_empty() && a.account() == LOCAL);
         a.perform(Act::Server(account::Action::New), w, cx);
         a.set("mx_email", "user@gmail.com", cx);
         a.edited("mx_email", cx);
         a.perform(Act::Server(account::Action::Confirm), w, cx);
         a.perform(Act::Server(account::Action::Submit(true)), w, cx);
+        assert!(a.file_panel_open);
+    })?;
+    wait(&mut context, |a| !a.file_panel_open)?;
+    view.update(&mut context, |a, _, cx| {
         assert!(a.server.pending.is_none() && a.server.result.is_none());
         assert!(a.read_server(cx).auth == mail::Auth::Google);
     })?;
@@ -526,7 +535,9 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
     view.update(&mut context, |a, w, cx| {
         a.perform(Act::Server(account::Action::Submit(true)), w, cx)
     })?;
-    wait(&mut context, |a| a.server.pending.is_none())?;
+    wait(&mut context, |a| {
+        !a.file_panel_open && a.server.pending.is_none()
+    })?;
     view.update(&mut context, |a, w, cx| {
         assert!(
             a.server

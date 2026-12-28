@@ -139,19 +139,27 @@ int mg_secret(const char *account,const char *value,char **result,int op) {
         return (int)code;
     }
 }
-char *mg_pick(const char *title,bool secret) {
+// Do not run a nested AppKit event loop inside the GPUI mouse handler.
+// Each panel owns its completion until it returns a selection or cancellation.
+typedef void (*PanelDone)(void *, char *);
+void mg_pick(const char *title,bool single,void *ctx,PanelDone done) {
     @autoreleasepool {
         NSOpenPanel *p=[NSOpenPanel openPanel];
-        p.title=str(title);p.allowsMultipleSelection=!secret;p.canChooseDirectories=NO;
-        if([p runModal]!=NSModalResponseOK)return NULL;
-        return jsonString([p.URLs valueForKey:@"path"]);
+        if(!p){done(ctx,NULL);return;}
+        p.title=str(title);p.allowsMultipleSelection=!single;p.canChooseDirectories=NO;
+        [p beginWithCompletionHandler:^(NSModalResponse result){
+            done(ctx,result==NSModalResponseOK ? jsonString([p.URLs valueForKey:@"path"]) : NULL);
+        }];
     }
 }
-char *mg_save(const char *file){
+void mg_save(const char *file,void *ctx,PanelDone done){
     @autoreleasepool {
         NSSavePanel *p=[NSSavePanel savePanel];
+        if(!p){done(ctx,NULL);return;}
         p.nameFieldStringValue=str(file);
-        return [p runModal]==NSModalResponseOK ? copyString(p.URL.path) : NULL;
+        [p beginWithCompletionHandler:^(NSModalResponse result){
+            done(ctx,result==NSModalResponseOK ? copyString(p.URL.path) : NULL);
+        }];
     }
 }
 bool mg_open_url(const char *url){

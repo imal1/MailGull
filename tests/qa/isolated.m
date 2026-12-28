@@ -54,18 +54,18 @@ void mg_startup_error(const char *message) {
 bool mg_quarantine(const char *file) {
     return !platformTest() && real_quarantine(file);
 }
-char *mg_pick(const char *title, bool single) {
-    if (!isolated()) return real_pick(title, single);
+void mg_pick(const char *title, bool single, void *ctx, PanelDone done) {
+    if (!isolated()) { real_pick(title, single, ctx, done); return; }
     @autoreleasepool {
-        return copyString([NSString stringWithContentsOfFile:path(@"qa-selection.json")
-                                                  encoding:NSUTF8StringEncoding error:NULL]);
+        done(ctx,copyString([NSString stringWithContentsOfFile:path(@"qa-selection.json")
+                                                    encoding:NSUTF8StringEncoding error:NULL]));
     }
 }
-char *mg_save(const char *name) {
-    if (!isolated()) return real_save(name);
+void mg_save(const char *name, void *ctx, PanelDone done) {
+    if (!isolated()) { real_save(name, ctx, done); return; }
     @autoreleasepool {
-        if (![NSFileManager.defaultManager fileExistsAtPath:path(@"qa-allow-save")]) return NULL;
-        return copyString(path(str(name).lastPathComponent));
+        done(ctx,[NSFileManager.defaultManager fileExistsAtPath:path(@"qa-allow-save")]
+                 ? copyString(path(str(name).lastPathComponent)) : NULL);
     }
 }
 bool mg_open_url(const char *url) {

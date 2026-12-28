@@ -204,6 +204,7 @@ async fn drafts(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     let selection = base().join("qa-selection.json");
     fs::write(&selection, serde_json::to_vec(&[source])?)?;
     action(window, Act::Attach, cx)?;
+    wait_for(window, cx, "attach file", |a| !a.file_panel_open).await?;
     action(window, Act::PreviewFile(0), cx)?;
     ensure!(fs::read(fs::read_to_string(base().join("qa-preview"))?)? == [1; 8]);
     reject(window, Act::PreviewFile(1), "附件不可用", cx)?;

@@ -17,6 +17,7 @@ pub(super) async fn run(
     // Cancelling the sheet must do nothing. A regular file with an unsupported
     // extension must never be guessed to be a mail archive.
     action(window, Act::Import, cx)?;
+    wait_for(window, cx, "cancel import", |a| !a.file_panel_open).await?;
     let invalid = base().join("note.txt");
     fs::write(&invalid, b"No import")?;
     reject(window, Act::ImportFiles(vec![invalid]), ".mbox", cx)?;

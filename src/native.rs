@@ -9,6 +9,7 @@ use std::{
 use url::Url;
 
 type Receiver = unsafe extern "C" fn(*mut c_void, *const u8, usize, i32) -> bool;
+type PanelDone = unsafe extern "C" fn(*mut c_void, *mut c_char);
 unsafe extern "C" {
     fn mg_http(
         method: *const c_char,
@@ -37,8 +38,8 @@ unsafe extern "C" {
         result: *mut *mut c_char,
         op: i32,
     ) -> i32;
-    fn mg_pick(title: *const c_char, single: bool) -> *mut c_char;
-    fn mg_save(name: *const c_char) -> *mut c_char;
+    fn mg_pick(title: *const c_char, single: bool, ctx: *mut c_void, done: PanelDone);
+    fn mg_save(name: *const c_char, ctx: *mut c_void, done: PanelDone);
     fn mg_open_url(url: *const c_char) -> bool;
     fn mg_html(title: *const c_char, html: *const c_char);
     fn mg_quarantine(path: *const c_char) -> bool;
@@ -65,13 +66,27 @@ unsafe fn consume(p: *mut c_char) -> Option<String> {
     unsafe { libc::free(p.cast()) };
     Some(out)
 }
-pub fn pick(title: &str, single: bool) -> Vec<PathBuf> {
-    unsafe { consume(mg_pick(c(title).as_ptr(), single)) }
+async fn panel(open: impl FnOnce(*mut c_void, PanelDone)) -> Option<String> {
+    // AppKit calls the completion once, even on cancel. It owns the sender
+    // independently of the window, which may have closed before the reply.
+    unsafe extern "C" fn finish(ctx: *mut c_void, value: *mut c_char) {
+        let tx = unsafe { Box::from_raw(ctx.cast::<async_channel::Sender<Option<String>>>()) };
+        let _ = tx.try_send(unsafe { consume(value) });
+    }
+    let (tx, rx) = async_channel::bounded::<Option<String>>(1);
+    open(Box::into_raw(Box::new(tx)).cast(), finish);
+    rx.recv().await.ok().flatten()
+}
+pub async fn pick(title: &str, single: bool) -> Vec<PathBuf> {
+    panel(|ctx, done| unsafe { mg_pick(c(title).as_ptr(), single, ctx, done) })
+        .await
         .and_then(|data| serde_json::from_str(&data).ok())
         .unwrap_or_default()
 }
-pub fn save(name: &str) -> Option<PathBuf> {
-    unsafe { consume(mg_save(c(name).as_ptr())) }.map(PathBuf::from)
+pub async fn save(name: String) -> Option<PathBuf> {
+    panel(|ctx, done| unsafe { mg_save(c(&name).as_ptr(), ctx, done) })
+        .await
+        .map(PathBuf::from)
 }
 pub fn open_https(url: &str) -> Result<()> {
     let parsed = Url::parse(url)?;

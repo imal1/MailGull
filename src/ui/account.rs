@@ -47,6 +47,12 @@ pub(super) struct Form {
 fn action(a: Action) -> Act {
     Act::Server(a)
 }
+pub(super) async fn google_client() -> Option<PathBuf> {
+    native::pick("选择 Google OAuth 桌面应用的客户端 JSON", true)
+        .await
+        .into_iter()
+        .next()
+}
 fn allowed(_cfg: &Config, _address: &str) -> Result<()> {
     #[cfg(feature = "ui-tests")]
     if std::env::args_os().any(|arg| arg == "--ui-test") {
@@ -255,7 +261,12 @@ impl Mailbox {
         }
         self.focus(names[target]);
     }
-    pub(super) fn server_action(&mut self, a: Action, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn server_action(
+        &mut self,
+        a: Action,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         match a {
             Action::New => return self.start_server(false, cx),
             Action::Edit => return self.start_server(true, cx),
@@ -356,7 +367,7 @@ impl Mailbox {
             Action::Append => self.server.cfg.append_sent = !self.server.cfg.append_sent,
             Action::Confirm => self.server.confirmed = !self.server.confirmed,
             Action::Submit(save) => {
-                if let Err(e) = self.submit_account(save, cx) {
+                if let Err(e) = self.submit_account(save, w, cx) {
                     self.server.result = Some((true, e.to_string()));
                 }
             }
@@ -364,7 +375,7 @@ impl Mailbox {
         }
         Ok(())
     }
-    fn submit_account(&mut self, save: bool, cx: &mut Context<Self>) -> Result<()> {
+    fn submit_account(&mut self, save: bool, w: &Window, cx: &mut Context<Self>) -> Result<()> {
         let address = self.get("mx_email", cx).trim().to_lowercase();
         ensure!(
             mime::validate_address(&address) && address == self.server.address,
@@ -382,13 +393,18 @@ impl Mailbox {
         let credential = match cfg.auth {
             Auth::Google => {
                 allowed(&cfg, &address)?;
-                let Some(file) = native::pick("选择 Google OAuth 桌面应用的客户端 JSON", true)
-                    .into_iter()
-                    .next()
-                else {
-                    return Ok(());
-                };
-                Credential::Google(file)
+                self.file_panel(w, cx, google_client(), move |app, selected, _, cx| {
+                    if let Some(file) = selected
+                        && app.popup == Some(Popup::Server)
+                        && app.server.pending.is_none()
+                        && app.server.address == address
+                        && app.read_server(cx) == cfg
+                    {
+                        app.connect_server(address, cfg, Credential::Google(file), save);
+                    }
+                    Ok(())
+                });
+                return Ok(());
             }
             Auth::Microsoft => {
                 cfg.normalize(&address)?;
@@ -407,6 +423,10 @@ impl Mailbox {
             }
         };
         allowed(&cfg, &address)?;
+        self.connect_server(address, cfg, credential, save);
+        Ok(())
+    }
+    fn connect_server(&mut self, address: String, cfg: Config, credential: Credential, save: bool) {
         let key = unique();
         self.server.pending = Some((key.clone(), save));
         self.focus("root");
@@ -416,7 +436,6 @@ impl Mailbox {
                 .map_err(|e| e.to_string());
             Ok(Event::MailLogin(key, result))
         });
-        Ok(())
     }
     pub(super) fn account_result(
         &mut self,
