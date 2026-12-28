@@ -11,6 +11,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import coverage_report as coverage
 
 
+class RustResults(unittest.TestCase):
+    summary = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
+
+    def test_serial_native_diagnostics_and_parallel_results_agree(self):
+        parallel = "test sign ... ok\ntest pdf ... ok\n"
+        serial = "test sign ... replacing existing signature\nditto: missing.app\nok\ntest pdf ... PDF diagnostic\nok\n"
+        for log in (serial, parallel):
+            self.assertEqual(coverage.rust_test_names(log + self.summary), ["sign", "pdf"])
+
+    def test_reject_incomplete_ignored_failed_or_filtered_suites(self):
+        cases = "test sign ... ok\ntest pdf ... ok\n"
+        for log in ("", cases, self.summary, cases + self.summary + "test next ... ",
+                    cases.replace("sign ... ok", "sign ... FAILED") + self.summary,
+                    cases.replace("pdf ... ok", "pdf ... ignored") + self.summary,
+                    cases + self.summary.replace("2 passed", "1 passed"),
+                    cases + self.summary.replace("0 ignored", "1 ignored"),
+                    cases + self.summary.replace("0 filtered", "1 filtered"),
+                    cases + self.summary.replace("ok.", "FAILED.")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                coverage.rust_test_names(log)
+
+
 class CoverageGate(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

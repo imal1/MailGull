@@ -16,6 +16,32 @@ CRITICAL = (
 )
 
 
+def rust_test_names(log):
+    # With one test thread, codesign, ditto or CoreGraphics can write between
+    # libtest's "test name ... " and "ok". Check each binary's totals as well.
+    names = []
+    batch = []
+    pending = None
+    for line in log.splitlines():
+        case = re.fullmatch(r"test (\S+) \.\.\. (.*)", line)
+        if case:
+            if pending:
+                raise ValueError(f"No result for Rust test {pending}")
+            pending, line = case.groups()
+        if pending and line == "ok":
+            batch.append(pending)
+            pending = None
+        if line.startswith("test result:"):
+            result = re.match(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", line)
+            if pending or not result or int(result[1]) != len(batch):
+                raise ValueError(f"Incomplete Rust test results: {line}")
+            names.extend(batch)
+            batch.clear()
+    if pending or batch or not names:
+        raise ValueError("Empty or unfinished Rust test run")
+    return names
+
+
 def test_lines(source):
     # Only remove explicitly test-gated blocks. With rustfmt the matching
     # closing brace is the first one at the same indentation. Do not discard

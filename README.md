@@ -164,7 +164,7 @@ bash scripts/coverage.sh
 
 脚本清理旧的覆盖率记录，用 Rust 和 Xcode 各自的 LLVM 工具采集执行数据。按源码路径和行号合并重复记录，排除测试模块、测试夹具、依赖、示例和构建工具。仅声明模块的文件和 SQL 没有 LLVM 可执行行。缺失生产源码报告、忽略测试或实际比率低于门槛都会失败。这里统计可执行行，分支覆盖率单独计算时可能不同。
 
-`reports/coverage/lcov.info` 保存逐行结果，`lines.json` 包含各文件和总数。Actions 将测试日志、检查结果和覆盖率报告保存为 `coverage` 构件，保留 14 天。
+`reports/coverage/lcov.info` 保存逐行结果，`lines.json` 包含各文件和总数，`tests.json` 列出两个配置下按名称去重的 Rust 测试。脚本分别核对每个测试程序的通过数，发现漏跑、忽略或过滤的测试就会失败。Actions 将测试日志、检查结果和覆盖率报告保存为 `coverage` 构件，保留 14 天。
 
 ## 完整验收
 
