@@ -138,6 +138,9 @@ pub(super) async fn exercise(
 ) -> Result<()> {
     let endpoint = server()?;
     window.update(cx, |app, _, cx| {
+        // A saved reference can outlive the credential. Never send an empty bearer.
+        app.settings.model_url = endpoint.clone();
+        app.settings.model_key_saved = true;
         app.set("endpoint", endpoint, cx);
         app.banner = None;
     })?;
@@ -180,6 +183,10 @@ pub(super) async fn exercise(
     let source = window.update(cx, |app, _, _| app.ai.sources[0])?;
     action(window, Act::AiSource(source), cx)?;
     ready(window, rx, cx).await?;
+    action(window, Act::AskMessage(Assist::Summary, source), cx)?;
+    wait(window, cx, false).await?;
+    ensure!(window.update(cx, |app, _, _| app.ai.sources == [source]
+        && !app.ai.output.is_empty())?);
     action(window, Act::ToggleSetting("stream"), cx)?;
     for task in [
         Assist::Summary,

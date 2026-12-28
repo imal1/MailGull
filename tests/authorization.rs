@@ -5,7 +5,7 @@
 use anyhow::{Result, ensure};
 use mailgull::{
     mail::{Auth, Config, Provider, Receive},
-    mime, model,
+    model,
 };
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 const MS_ID: &str = "12345678-2222-3333-4444-555555555555";
@@ -30,13 +30,23 @@ struct Session {
     denied: bool,
     no_refresh: bool,
     reject_login: bool,
+    gmail: bool,
+    profile: Option<String>,
+    responses: std::collections::VecDeque<i32>,
+    reject_grant: bool,
     exchanges: usize,
     renewals: usize,
     checks: usize,
 }
-thread_local! {static DEMO:RefCell<Session>=RefCell::new(Session::default());}
+thread_local! {static SESSION:RefCell<Session>=RefCell::new(Session::default());}
 fn session<T>(f: impl FnOnce(&mut Session) -> T) -> T {
-    DEMO.with_borrow_mut(f)
+    SESSION.with_borrow_mut(f)
+}
+
+mod mime {
+    pub use mailgull::mime::{draft_rfc822, parse, validate_address};
+    // The adapter only tests HTTP exchanges, never the private MIME size limit.
+    pub const MAIL_LIMIT: usize = 64 << 20;
 }
 
 mod store {
@@ -91,6 +101,9 @@ impl Client {
 #[allow(dead_code)]
 #[path = "../src/oauth.rs"]
 mod desktop_flow;
+#[allow(dead_code)]
+#[path = "../src/gmail.rs"]
+mod gmail;
 use desktop_flow as oauth;
 #[allow(dead_code)]
 mod credentials {
@@ -102,6 +115,7 @@ mod native {
     use super::*;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use mailgull::native::Response;
+    pub use mailgull::native::TransportFailure;
     use sha2::{Digest, Sha256};
     use std::{
         io::{BufRead, BufReader, Write},
@@ -137,7 +151,14 @@ mod native {
                 assert_eq!(callback.host_str(), Some("127.0.0.1"));
                 assert_eq!(args["client_id"], GOOGLE_ID);
                 assert_eq!(args["access_type"], "offline");
-                assert_eq!(args["scope"], "https://mail.google.com/");
+                assert_eq!(
+                    args["scope"],
+                    if s.gmail {
+                        "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+                    } else {
+                        "https://mail.google.com/"
+                    }
+                );
             } else {
                 assert_eq!(u.host_str(), Some("login.microsoftonline.com"));
                 let tenant = if s.provider == Some(Provider::Outlook) {
@@ -183,6 +204,10 @@ mod native {
                     BufReader::new(client).read_line(&mut response).unwrap();
                     assert!(response.starts_with(status));
                 };
+                TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                    .unwrap()
+                    .write_all(b"\xff\n")
+                    .unwrap();
                 send("code=unexpected&state=incorrect", "HTTP/1.1 400");
                 if denied {
                     send(&format!("state={csrf}&error=access_denied"), "HTTP/1.1 400");
@@ -204,6 +229,40 @@ mod native {
         bytes: &[u8],
         _: Option<()>,
     ) -> Result<Response> {
+        if let Some(path) = url.strip_prefix("https://gmail.googleapis.com/gmail/v1/users/me/") {
+            return session(|s| {
+                assert!(s.gmail);
+                if path == "profile" {
+                    assert_eq!((method, key, content), ("GET", TOKEN, ""));
+                    assert!(bytes.is_empty());
+                    return Ok(Response {
+                        status: 200,
+                        bytes: serde_json::to_vec(&serde_json::json!({"emailAddress":s.profile}))?,
+                    });
+                }
+                assert_eq!(key, RENEWED);
+                assert_eq!(content, "application/json");
+                match (method, path) {
+                    ("GET", "labels") => assert!(bytes.is_empty()),
+                    ("POST", "messages/send") => assert_eq!(bytes, br#"{"raw":"packet"}"#),
+                    ("DELETE", "settings/filters/id") => assert!(bytes.is_empty()),
+                    _ => panic!("unexpected Gmail request"),
+                }
+                let status = s.responses.pop_front().expect("unexpected retry");
+                let bytes = match status {
+                    200 => br#"{"labels":[]}"#.to_vec(),
+                    204 => vec![],
+                    _ => b"server failure".to_vec(),
+                };
+                Ok(Response { status, bytes })
+            });
+        }
+        if session(|s| s.reject_grant) {
+            return Ok(Response {
+                status: 403,
+                bytes: vec![],
+            });
+        }
         assert_eq!(
             (method, key, content),
             ("POST", "", "application/x-www-form-urlencoded")
@@ -248,7 +307,14 @@ mod native {
                 }
                 "refresh_token" => {
                     s.renewals += 1;
-                    assert_eq!(args["refresh_token"], REFRESH);
+                    assert_eq!(
+                        args["refresh_token"],
+                        if s.gmail && s.renewals > 1 {
+                            ROTATED
+                        } else {
+                            REFRESH
+                        }
+                    );
                     serde_json::json!({"access_token":RENEWED,"expires_in":3600,"refresh_token":ROTATED})
                 }
                 _ => panic!("unexpected OAuth grant"),
@@ -347,5 +413,143 @@ fn google_imap_and_pop_permissions_probe_and_refresh() -> Result<()> {
     for protocol in [Receive::Imap, Receive::Pop3] {
         exercise(Provider::Google, protocol)?;
     }
+    Ok(())
+}
+
+#[test]
+fn gmail_callback_binding_rotation_and_safe_retry_policy() -> Result<()> {
+    use gmail::Api;
+    let dir = std::env::temp_dir().join(format!("mailgull-gmail-{}", model::unique()));
+    mailgull::store::private_dir(&dir)?;
+    let address = format!("{}@example.test", model::unique());
+    session(|s| {
+        *s = Session {
+            provider: Some(Provider::Google),
+            gmail: true,
+            address: address.clone(),
+            dir: dir.clone(),
+            ..Default::default()
+        }
+    });
+    let config = dir.join("client.json");
+    std::fs::write(&config, [b' '; 65536])?;
+    assert!(oauth::authorize(&config).is_err());
+    std::fs::write(&config, br#"{"installed":{"client_id":"example.test"}}"#)?;
+    assert!(oauth::authorize(&config).is_err());
+    assert!(oauth::exchange(Some("bad/tenant"), String::new()).is_err());
+    std::fs::write(
+        &config,
+        serde_json::to_vec(
+            &serde_json::json!({"installed":{"client_id":GOOGLE_ID,"client_secret":PRIVATE}}),
+        )?,
+    )?;
+    let authorize = || {
+        let result = oauth::authorize(&config);
+        session(|s| s.callback.take().unwrap().join().unwrap());
+        result
+    };
+    session(|s| s.reject_grant = true);
+    assert!(authorize().unwrap_err().to_string().contains("403"));
+    session(|s| s.reject_grant = false);
+    assert!(authorize().is_err());
+    session(|s| s.profile = Some("invalid".into()));
+    assert!(authorize().is_err());
+    session(|s| {
+        s.profile = Some(address.to_uppercase());
+        s.no_refresh = true;
+    });
+    assert!(authorize().is_err());
+    assert!(session(|s| s.vault.is_empty()));
+    assert!(!store::account_path(&address).exists());
+    session(|s| s.no_refresh = false);
+    assert_eq!(authorize()?, address);
+    let db = store::Store::open(&store::account_path(&address))?;
+    let settings = db.settings()?;
+    assert_eq!(settings.oauth_client_id, GOOGLE_ID);
+    assert_eq!(authorize()?, address);
+    db.edit_settings(|s| s.account = "unrelated@example.test".into())?;
+    assert!(authorize().is_err());
+    db.edit_settings(|s| {
+        s.account = address.clone();
+        s.mail = Some(Provider::Google.config(&address, Receive::Imap));
+    })?;
+    assert!(authorize().is_err());
+    assert!(db.settings()?.mail.is_some());
+    let mut api = oauth::Access::new(&settings);
+    api.prepare_send()?;
+    assert_eq!(api.token()?, RENEWED);
+    assert_eq!(session(|s| s.renewals), 1);
+    session(|s| s.responses.extend([401, 429, 200, 503, 204, 401, 401]));
+    assert_eq!(api.get("labels")?, serde_json::json!({"labels":[]}));
+    assert_eq!(session(|s| s.renewals), 2);
+    let stored = native::secret(&format!("gmail:{address}"))?.unwrap();
+    assert!(stored.contains(ROTATED) && !stored.contains(REFRESH));
+    let send = api.call(
+        "POST",
+        "messages/send",
+        Some(&serde_json::json!({"raw":"packet"})),
+    )?;
+    assert_eq!(send.code, 503);
+    assert!(send.data.is_null());
+    assert!(
+        api.call("DELETE", "settings/filters/id", None)?
+            .require()?
+            .is_null()
+    );
+    assert!(api.get("labels").is_err());
+    assert!(session(|s| s.responses.is_empty()));
+    native::delete_secret(&format!("gmail:{address}"))?;
+    api.expire();
+    assert!(api.prepare_send().is_err());
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn failed_settings_transaction_restores_previous_credentials_and_rebinding_removes_old_key()
+-> Result<()> {
+    let dir = std::env::temp_dir().join(format!("mailgull-rebind-{}", model::unique()));
+    mailgull::store::private_dir(&dir)?;
+    let address = format!("{}@example.test", model::unique());
+    session(|s| {
+        *s = Session {
+            provider: Some(Provider::Outlook),
+            dir: dir.clone(),
+            address: address.clone(),
+            ..Default::default()
+        }
+    });
+    let db = store::Store::open(&store::account_path(&address))?;
+    let connect = |kind| {
+        session(|s| s.kind = Some(kind));
+        let mut cfg = Provider::Outlook.config(&address, kind);
+        cfg.client_id = MS_ID.into();
+        let result = credentials::connect(&address, cfg, credentials::Credential::Microsoft, true);
+        session(|s| s.callback.take().unwrap().join().unwrap());
+        result
+    };
+    let fail = || {
+        db.conn.execute_batch("CREATE TRIGGER reject_save BEFORE INSERT ON kv WHEN NEW.key='settings' BEGIN SELECT RAISE(ABORT,'settings unavailable'); END;")
+    };
+    fail()?;
+    assert!(connect(Receive::Imap).is_err());
+    assert!(session(|s| s.vault.is_empty()));
+    assert!(db.get("settings")?.is_none());
+    db.conn.execute_batch("DROP TRIGGER reject_save")?;
+    connect(Receive::Imap)?;
+    let old = db.settings()?.mail.unwrap().key(&address)?;
+    native::put_secret(&old, "previous-record")?;
+    fail()?;
+    assert!(connect(Receive::Imap).is_err());
+    assert_eq!(native::secret(&old)?.as_deref(), Some("previous-record"));
+    db.conn.execute_batch("DROP TRIGGER reject_save")?;
+    connect(Receive::Pop3)?;
+    assert!(native::secret(&old)?.is_none());
+    assert_eq!(db.settings()?.mail.unwrap().receive, Receive::Pop3);
+    credentials::disconnect(&db.settings()?)?;
+    assert!(session(|s| s.vault.is_empty()));
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

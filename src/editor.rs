@@ -692,3 +692,7 @@ mod tests {
         assert_eq!(byte_position(text, 4), 8);
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "../tests/qa/editor.rs"]
+mod input_tests;

@@ -32,6 +32,7 @@ fn isolated_account_directory() -> Result<()> {
     let empty = Directory::load()?;
     assert_eq!(empty.active, LOCAL);
     assert_eq!(empty.accounts, [LOCAL]);
+    crate::ui::Startup::load(false, false)?;
     let local = open_account(LOCAL)?;
     assert!(local.ids("SELECT id FROM mail", [])?.is_empty());
     assert_eq!(local.settings()?.account, LOCAL);
@@ -67,8 +68,58 @@ fn isolated_account_directory() -> Result<()> {
     let wrong = open_account(name)?;
     wrong.save_settings(&Settings::with_account("other@example.test"))?;
     assert!(open_account(name).is_err());
+    worker_failures(name, &local)?;
     fs::write(&path, b"{malformed")?;
+    assert!(crate::ui::Startup::load(false, false).is_err());
     assert!(Directory::load().is_err());
     assert_eq!(fs::read(path)?, b"{malformed");
+    Ok(())
+}
+
+// All disk access below is confined to the child process's temporary home.
+fn worker_failures(name: &str, local: &Store) -> Result<()> {
+    let (tx, rx) = async_channel::unbounded();
+    let next = || -> Result<(String, Event)> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(event) = rx.try_recv() {
+                return Ok(event);
+            }
+            anyhow::ensure!(Instant::now() < until, "background task timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let jobs = Jobs::start(name.into(), tx.clone());
+    for _ in 0..2 {
+        let (account, event) = next()?;
+        assert_eq!(account, name);
+        assert!(matches!(event,Event::Error(e) if e.contains("本地缓存不匹配")));
+    }
+    drop(jobs);
+    let invalid = base().join("not-a-database.sqlite");
+    fs::write(&invalid, b"not SQLite")?;
+    let search = Searcher::new(invalid, LOCAL.into(), tx.clone());
+    search.submit("hello".into(), Sort::Recent, 0);
+    assert!(matches!(next()?, (account, Event::Error(_)) if account==LOCAL));
+    run_ai(
+        tx.clone(),
+        local.settings()?,
+        ai::Task::Summary,
+        1,
+        Arc::new(AtomicU64::new(2)),
+        String::new(),
+        vec![],
+    );
+    assert!(matches!(next()?,(account, Event::AiError(1,e)) if account==LOCAL && e=="已取消"));
+    // Deliberately grow the DB file without allocating a huge message corpus.
+    local.conn.execute_batch(
+        "CREATE TABLE filler(data BLOB);
+        INSERT INTO filler VALUES(zeroblob(16777216)); PRAGMA wal_checkpoint(TRUNCATE);",
+    )?;
+    let search = Searcher::new(account_path(LOCAL), LOCAL.into(), tx);
+    let latest = search.submit("is:unread".into(), Sort::Recent, 0);
+    assert!(
+        matches!(next()?,(_,Event::Search{generation,result:Ok(page),..}) if generation==latest && page.rows.is_empty())
+    );
     Ok(())
 }

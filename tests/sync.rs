@@ -900,3 +900,173 @@ fn unreadable_mime_keeps_bytes_without_blocking_later_mail() -> Result<()> {
     db.integrity()?;
     Ok(())
 }
+
+#[test]
+fn history_fallback_respects_muting_removals_and_expired_snapshots() -> Result<()> {
+    let db = Store::memory()?;
+    let mut api = Mock::default();
+    db.set("history_id", "99")?;
+    for item in [json!({"messages":1}), json!({"messages":[{"id":""}]})] {
+        api.push("history?", 200, json!({"historyId":"100","history":[item]}));
+        assert!(gmail::sync(&db, &mut api, |_| true).is_err());
+        assert_eq!(db.get("history_id")?.as_deref(), Some("99"));
+    }
+    api.push("history?",200,json!({"historyId":"100","history":[{"messages":[{"id":"g1"},{"id":"g1"}]}],"nextPageToken":""}));
+    let mut item = raw();
+    item["internalDate"] = json!("1700000000123");
+    api.push("messages/g1?format=raw", 200, item);
+    assert_eq!(gmail::sync(&db, &mut api, |_| true)?.checked, 1);
+    assert_eq!(db.message(1)?.ts, 1700000000);
+    db.modify(&[1], &Delta::new(&["MUTED"], &["INBOX"]), false)?;
+    api.push(
+        "history?",
+        200,
+        json!({"historyId":"101","history":[{"messages":[{"id":"g1"}]}]}),
+    );
+    api.push(
+        "messages/g1?format=minimal",
+        200,
+        json!({"id":"g1","labelIds":["INBOX","UNREAD"]}),
+    );
+    gmail::sync(&db, &mut api, |_| true)?;
+    assert!(!db.message(1)?.labels.iter().any(|v| v == "INBOX"));
+    db.set("history_id", "")?;
+    db.set("snapshot_history", "101")?;
+    db.set("snapshot_page", "invalid")?;
+    db.set("snapshot_cutoff", "1")?;
+    api.push("messages?", 410, json!({}));
+    assert!(gmail::sync(&db, &mut api, |_| true).is_err());
+    assert_eq!(db.get("snapshot_history")?.as_deref(), Some(""));
+    assert_eq!(db.message(1)?.uid, "g1");
+    db.set("history_id", "101")?;
+    api.push(
+        "history?",
+        200,
+        json!({"historyId":"102","history":[{"messages":[{"id":"g1"}]}]}),
+    );
+    api.push("messages/g1", 404, json!({}));
+    gmail::sync(&db, &mut api, |_| true)?;
+    assert!(db.message(1).is_err());
+    assert_eq!(db.get("history_id")?.as_deref(), Some("102"));
+    Ok(())
+}
+
+#[test]
+fn remote_preferences_require_consistent_labels_and_idempotent_removal() -> Result<()> {
+    let db = Store::memory()?;
+    let mut api = Mock::default();
+    pref_responses(&mut api);
+    api.data[2].2["filter"][0]["criteria"] = json!({"size":200,"query":"is:unread"});
+    gmail::load_preferences(&db, &mut api)?;
+    assert_eq!(db.settings()?.filters[0].query, "is:unread larger:200");
+    pref_responses(&mut api);
+    let label = api.data[0].2["labels"][0].clone();
+    api.data[0].2["labels"].as_array_mut().unwrap().push(label);
+    assert!(gmail::load_preferences(&db, &mut api).is_err());
+    assert_eq!(db.settings()?.filters[0].query, "is:unread larger:200");
+    assert!(gmail::save_label(&mut api, Some("INBOX"), "new", "").is_err());
+    for status in [204, 404, 500] {
+        api.push("settings/filters/a%2Fb", status, json!({}));
+        assert_eq!(gmail::delete_rule(&mut api, "a/b").is_ok(), status != 500);
+    }
+    api.push("messages/g/trash", 404, json!({}));
+    gmail::modify(&mut api, "g", &Delta::new(&["TRASH"], &["UNREAD"]))?;
+    gmail::modify(&mut api, "g", &Delta::new(&["local:only"], &[]))?;
+    let draft = Draft {
+        gmail_version: "lost".into(),
+        ..Default::default()
+    };
+    api.push("drafts?", 200, json!({"drafts":[],"nextPageToken":""}));
+    assert!(gmail::current_draft(&mut api, &draft).is_err());
+    assert!(api.data.is_empty());
+    Ok(())
+}
+
+#[test]
+fn invalid_and_failed_vacation_changes_never_disappear_silently() -> Result<()> {
+    let db = Store::memory()?;
+    let mut api = Mock::default();
+    let mut vacation = Vacation {
+        enable_auto_reply: true,
+        ..Default::default()
+    };
+    assert!(outbox::save_vacation(&db, vacation.clone()).is_err());
+    vacation.response_body_plain_text = "Away".into();
+    vacation.start_time = Some(((now() + 100) * 1000).to_string());
+    vacation.end_time = vacation.start_time.clone();
+    assert!(outbox::save_vacation(&db, vacation.clone()).is_err());
+    assert!(!db.settings()?.vacation.enable_auto_reply);
+    assert!(outbox::process_next(&db, &mut api)?.is_none());
+    vacation.end_time = Some(((now() + 10000) * 1000).to_string());
+    outbox::save_vacation(&db, vacation.clone())?;
+    api.push("settings/vacation", 503, json!({}));
+    assert!(outbox::process_next(&db, &mut api).is_err());
+    assert_eq!(outbox::sync_issues(&db)?[0].subject, "自动回复");
+    assert_eq!(db.settings()?.vacation, vacation);
+    db.enqueue("unrecognized", "bad", 0, "{}")?;
+    assert!(
+        outbox::process_next(&db, &mut api)
+            .unwrap_err()
+            .to_string()
+            .contains("未知")
+    );
+    assert_eq!(outbox::sync_issues(&db)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn refused_provider_writes_never_report_a_successful_change() {
+    let mut api = Mock::default();
+    let denied = json!({"error":{"message":"denied"}});
+    let delta = Delta::new(&["STARRED"], &[]);
+    let rule = Rule {
+        query: "is:unread".into(),
+        changes: delta.clone(),
+        ..Default::default()
+    };
+    let draft = Draft {
+        subject: "keep text".into(),
+        ..Draft::blank()
+    };
+    for (path, status) in [
+        ("messages/m/modify", 403),
+        ("labels/l", 403),
+        ("labels/l", 503),
+        ("settings/vacation", 0),
+        ("settings/filters", 403),
+        ("drafts", 429),
+    ] {
+        api.push(path, status, denied.clone());
+    }
+    assert!(gmail::modify(&mut api, "m", &delta).is_err());
+    assert!(gmail::save_label(&mut api, Some("l"), "New", "").is_err());
+    assert!(gmail::delete_label(&mut api, "l").is_err());
+    assert!(gmail::vacation(&mut api, &Vacation::default()).is_err());
+    assert!(gmail::create_rule(&mut api, &rule).is_err());
+    assert!(gmail::save_remote_draft(&mut api, &draft, "me@example.test").is_err());
+    assert!(api.data.is_empty());
+    assert_eq!(draft.subject, "keep text");
+    assert!(draft.gmail_id.is_empty());
+}
+
+#[test]
+fn failed_preference_transaction_and_bad_resume_marker_preserve_prior_state() -> Result<()> {
+    let db = Store::memory()?;
+    let mut api = Mock::default();
+    db.conn.execute_batch("INSERT INTO label_defs VALUES('existing','Stored','');
+        CREATE TRIGGER prevent_labels BEFORE INSERT ON label_defs BEGIN SELECT RAISE(ABORT,'read only'); END")?;
+    pref_responses(&mut api);
+    assert!(gmail::load_preferences(&db, &mut api).is_err());
+    assert_eq!(
+        db.ids("SELECT count(*) FROM label_defs WHERE uid='existing'", [])?,
+        [1]
+    );
+    assert!(db.settings()?.filters.is_empty());
+    db.set("snapshot_history", "20")?;
+    db.set("snapshot_page", "cursor")?;
+    db.set("snapshot_cutoff", "not a number")?;
+    assert!(gmail::sync(&db, &mut api, |_| true).is_err());
+    assert_eq!(db.get("snapshot_page")?.as_deref(), Some("cursor"));
+    assert!(api.data.is_empty());
+    Ok(())
+}

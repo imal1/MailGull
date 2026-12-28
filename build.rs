@@ -7,8 +7,14 @@ fn main() {
         .output()
         .unwrap();
     let sdk = String::from_utf8(sdk.stdout).unwrap();
+    let bridge = if std::env::var_os("CARGO_FEATURE_UI_TESTS").is_some() {
+        println!("cargo:rerun-if-changed=tests/qa/isolated.m");
+        "tests/qa/isolated.m"
+    } else {
+        "src/mac.m"
+    };
     cc::Build::new()
-        .file("src/mac.m")
+        .file(bridge)
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .include(format!("{}/usr/include/libxml2", sdk.trim()))

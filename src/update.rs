@@ -956,4 +956,167 @@ mod tests {
         server.join().unwrap();
         let _ = fs::remove_dir_all(&tmp);
     }
+    #[test]
+    fn invalid_or_unreleased_metadata_cannot_start_installation() {
+        use serde_json::json;
+        assert!(Version::parse("1.0.0.1").is_none());
+        assert!(Version::parse("1.0.0-alpha") < Version::parse("1.0.0-beta"));
+        assert!(Version::parse("1.0.0-rc") < Version::parse("1.0.0"));
+        assert!(parse_sha256sums(&"a".repeat(64), ASSET_NAME).is_none());
+        let mut data = json!({"tag_name":"v2.0.0","assets":[]});
+        for field in ["draft", "prerelease"] {
+            data[field] = json!(true);
+            assert!(
+                parse_release(&data, "1.0.0")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("预发布")
+            );
+            data[field] = json!(false);
+        }
+        assert!(
+            parse_release(&data, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains(ASSET_NAME)
+        );
+        for size in [0, MAX_ARCHIVE_BYTES + 1] {
+            data["assets"] = json!([{"name":ASSET_NAME,"url":"file:///invalid","size":size}]);
+            assert!(parse_release(&data, "1.0.0").is_err());
+        }
+        // Invalid token bytes must be rejected before connecting to GitHub.
+        assert!(check("invalid\nheader").is_err());
+    }
+
+    fn respond(replies: Vec<(u16, String)>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        let redirect = url.clone();
+        let server = thread::spawn(move || {
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let location = if status == 302 {
+                    format!("Location: {redirect}/target\r\n")
+                } else {
+                    String::new()
+                };
+                write!(stream,"HTTP/1.1 {status} Test\r\n{location}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn release_failures_and_redirect_errors_propagate_without_leaking_credentials() {
+        for (code, token) in [
+            (401, ""),
+            (403, "sample"),
+            (404, ""),
+            (404, "sample"),
+            (503, "sample"),
+        ] {
+            let (url, server) = respond(vec![(code, "error".into())]);
+            let msg = check_at(&url, "1.0.0", token, true)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(&code.to_string()) && !msg.contains("sample"));
+            server.join().unwrap();
+        }
+        for codes in [vec![403], vec![302, 502]] {
+            let (url, server) = respond(codes.into_iter().map(|n| (n, String::new())).collect());
+            assert!(
+                fetch_asset_following_once(&url, "sample", 256, true, |_| panic!("error body"))
+                    .is_err()
+            );
+            server.join().unwrap();
+        }
+        let (url, server) = respond(vec![(200, "too long".into())]);
+        assert!(fetch_asset_following_once(&url, "", 2, true, |_| true).is_err());
+        server.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/unreachable", listener.local_addr().unwrap());
+        drop(listener);
+        assert!(
+            check_at(&url, "1.0.0", "", true)
+                .unwrap_err()
+                .is::<native::TransportFailure>()
+        );
+    }
+
+    #[test]
+    fn checksums_must_agree_and_install_requires_an_application_bundle() {
+        let digest = "c".repeat(64);
+        let sums = format!("{digest} *{ASSET_NAME}");
+        let (url, server) = respond(vec![(200, sums.clone()), (200, sums)]);
+        let meta = serde_json::json!({"tag_name":"v2.0.0","assets":[
+            {"name":ASSET_NAME,"url":"file:///invalid","size":42},{"name":SUMS_NAME,"url":url}]});
+        let CheckResult::Available(mut release) = parse_release(&meta, "0.1.0").unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(fetch_expected_sha256(&release, "", true).unwrap(), digest);
+        release.asset_sha256 = Some("b".repeat(64));
+        assert!(fetch_expected_sha256(&release, "", true).is_err());
+        server.join().unwrap();
+        assert!(current_app_bundle().is_err());
+        assert!(download_and_install(&release, "", |_, _| panic!("unexpected download")).is_err());
+    }
+
+    #[test]
+    fn reject_incomplete_misidentified_tampered_or_linked_application_bundles() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mg-upd-invalid-{}", model::unique()));
+        store::private_dir(&dir)?;
+        let _guard = StageGuard(Some(dir.clone()));
+        let app = dir.join(APP_NAME);
+        let exe = app.join("Contents/MacOS/MailGull");
+        assert!(app_bundle_from_exe(&exe).is_err());
+        fs::create_dir_all(&app)?;
+        assert!(verify_bundle(&app, "1.0.0").is_err());
+        let app = build_signed_dummy_app(&dir, "1.0.0");
+        let link = dir.join("Alias.app");
+        std::os::unix::fs::symlink(&app, &link)?;
+        assert!(verify_bundle(&link, "1.0.0").is_err());
+        assert!(
+            verify_bundle(&app, "2.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("版本")
+        );
+        let hidden = app.join("Contents/alias");
+        std::os::unix::fs::symlink(&exe, &hidden)?;
+        assert!(
+            verify_bundle(&app, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("符号链接")
+        );
+        fs::remove_file(hidden)?;
+        let plist = app.join("Contents/Info.plist");
+        let original = fs::read_to_string(&plist)?;
+        fs::write(&plist, original.replace(BUNDLE_ID, "test.invalid"))?;
+        assert!(
+            verify_bundle(&app, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("标识符")
+        );
+        fs::write(&plist, original)?;
+        fs::write(&exe, b"not-signed")?;
+        assert!(
+            verify_bundle(&app, "1.0.0")
+                .unwrap_err()
+                .to_string()
+                .contains("签名")
+        );
+        let absent = dir.join("missing.app");
+        assert!(spawn_swap_helper(1, &app, &absent, &dir.join("unused"), false).is_err());
+        assert!(app.exists());
+        Ok(())
+    }
 }

@@ -422,3 +422,183 @@ fn import_skips_invalid_entries_and_resumes_after_oversized_lines() -> Result<()
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn index_upgrade_busy_maintenance_and_write_protection_preserve_mail() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("mailgull-index-{}", unique()));
+    let path = dir.join("mail.sqlite");
+    let db = Store::open(&path)?;
+    let id = db.upsert(&mail("persist"))?;
+    db.set("index_version", "outdated")?;
+    db.conn.execute_batch("DROP TABLE subject_search;")?;
+    drop(db);
+    let db = Store::open(&path)?;
+    assert_eq!(db.get("index_version")?.as_deref(), Some("4"));
+    assert_eq!(
+        mailgull::search::Index::load(&db)?.matching_ids(&db, "subject:资料")?,
+        [id]
+    );
+    let concurrent = Store::open(&path)?;
+    concurrent.conn.execute_batch("BEGIN IMMEDIATE")?;
+    db.conn.busy_timeout(std::time::Duration::ZERO)?;
+    assert!(!db.optimize_search()?);
+    concurrent.conn.execute_batch("ROLLBACK")?;
+    drop(concurrent);
+    db.conn.execute_batch("PRAGMA query_only=ON")?;
+    assert!(db.optimize_search().is_err());
+    db.conn.execute_batch("PRAGMA query_only=OFF")?;
+    assert_eq!(db.message(id)?.uid, "persist");
+    db.integrity()?;
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn rejected_label_changes_do_not_drop_other_work_or_snooze_hidden_messages() -> Result<()> {
+    let db = Store::memory()?;
+    let id = db.upsert(&mail("protected"))?;
+    for (tag, name) in [("INBOX", "taken"), ("local:a", "a//b")] {
+        assert!(db.save_label(tag, name, "", &[id], false).is_err());
+    }
+    db.save_label("Label_1", "Project", "", &[], false)?;
+    let unrelated = db.enqueue(
+        "labels",
+        "unrelated",
+        0,
+        &serde_json::to_string(&Delta::new(&["STARRED"], &[]))?,
+    )?;
+    db.remove_label("Label_1")?;
+    assert_eq!(db.ids("SELECT id FROM work", [])?, [unrelated]);
+    db.modify(&[id], &Delta::new(&["TRASH"], &["INBOX"]), false)?;
+    let snooze = Delta {
+        snooze: Some(now() + 3600),
+        ..Default::default()
+    };
+    assert!(db.modify(&[id], &snooze, true).is_err());
+    assert_eq!(db.message(id)?.snooze, 0);
+    assert_eq!(db.ids("SELECT id FROM work", [])?, [unrelated]);
+    db.integrity()
+}
+
+#[test]
+fn sqlite_errors_do_not_commit_partial_card_edits_or_index_corrupt_drafts() -> Result<()> {
+    let db = Store::memory()?;
+    let id = db.upsert(&mail("cards"))?;
+    let card = mailgull::cards::Card {
+        kind: "提醒".into(),
+        title: "test".into(),
+        key: "test".into(),
+        ..Default::default()
+    };
+    for (event, table) in [
+        ("INSERT", "cards"),
+        ("UPDATE", "content"),
+        ("UPDATE", "mail"),
+    ] {
+        db.conn.execute_batch(&format!("CREATE TRIGGER deny BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'disk error'); END"))?;
+        assert!(db.accept_card(id, card.clone()).is_err());
+        assert!(db.ids("SELECT mail FROM cards", [])?.is_empty());
+        assert!(db.message(id)?.cards.is_empty());
+        db.conn.execute_batch("DROP TRIGGER deny")?;
+    }
+    let mut draft = Draft::blank();
+    draft.subject = "draft".into();
+    db.save_draft(&draft)?;
+    db.conn.execute(
+        "UPDATE mail SET labels='not-json' WHERE uid LIKE 'local:draft:%'",
+        [],
+    )?;
+    draft.subject = "replacement".into();
+    assert!(db.save_draft(&draft).is_err());
+    assert_eq!(db.drafts()?[0].subject, "draft");
+    assert!(db.ids("SELECT 'not an integer'", []).is_err());
+    Ok(())
+}
+
+#[test]
+fn malformed_cache_rows_never_turn_into_empty_settings_or_silently_dropped_changes() -> Result<()> {
+    let db = Store::memory()?;
+    let message = mail("existing");
+    let id = db.upsert(&message)?;
+    db.conn.execute_batch(
+        "INSERT INTO kv VALUES('invalid',x'ff');
+        INSERT INTO queries VALUES(x'ff',1);
+        INSERT INTO reminders VALUES('item',x'ff');
+        INSERT INTO label_defs VALUES('custom',x'ff','');
+        UPDATE mail SET labels=x'ff',sender=x'ff';",
+    )?;
+    assert!(db.get("invalid").is_err());
+    assert!(db.suggestions("", false).is_err());
+    assert!(db.labels().is_err());
+    assert!(db.reminder_changes(now()).is_err());
+    assert!(db.upsert(&message).is_err());
+    assert_eq!(db.attachment(id, 0)?, [1, 2]);
+    db.conn
+        .execute("UPDATE mail SET flags=?", [bits::SUBSCRIPTION])?;
+    assert!(db.subscriptions().is_err());
+    assert_eq!(db.ids("SELECT id FROM mail", [])?, [id]);
+
+    let mut draft = Draft {
+        subject: "keep original".into(),
+        ..Draft::blank()
+    };
+    db.save_draft(&draft)?;
+    db.conn
+        .execute("UPDATE drafts SET data='invalid-json'", [])?;
+    assert!(db.save_edited_draft(&mut draft).is_err());
+    assert_eq!(
+        db.ids("SELECT COUNT(*) FROM drafts WHERE data='invalid-json'", [])?,
+        [1]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_remote_changes_roll_back_labels_and_queue_together() -> Result<()> {
+    let db = Store::memory()?;
+    let id = db.upsert(&mail("g1"))?;
+    db.conn.execute_batch(
+        "CREATE TRIGGER prevent_enqueue BEFORE INSERT ON work
+        BEGIN SELECT RAISE(ABORT,'queue full'); END;",
+    )?;
+    let delta = Delta::new(&["STARRED", "Label_1"], &["INBOX"]);
+    assert!(db.modify(&[id], &delta, true).is_err());
+    assert!(db.message(id)?.has(bits::INBOX));
+    assert!(!db.message(id)?.has(bits::STAR));
+    db.conn.execute_batch(
+        "DROP TRIGGER prevent_enqueue;
+        INSERT INTO label_defs VALUES('Label_1','Project','');
+        CREATE TRIGGER prevent_mail BEFORE UPDATE ON mail
+        BEGIN SELECT RAISE(ABORT,'write failed'); END;",
+    )?;
+    assert!(db.modify(&[id], &delta, true).is_err());
+    assert!(db.ids("SELECT id FROM work", [])?.is_empty());
+    db.conn.execute_batch("DROP TRIGGER prevent_mail")?;
+    db.modify(&[id], &delta, true)?;
+    db.conn.execute_batch(
+        "CREATE TRIGGER prevent_work BEFORE UPDATE ON work
+        BEGIN SELECT RAISE(ABORT,'queue locked'); END;",
+    )?;
+    assert!(db.remove_label("Label_1").is_err());
+    assert!(db.message(id)?.labels.contains(&"Label_1".to_owned()));
+    db.conn
+        .execute_batch("DROP TRIGGER prevent_work; UPDATE work SET data=x'ff'")?;
+    assert!(db.remove_label("Label_1").is_err());
+    assert_eq!(db.labels()?[0].0, "Label_1");
+    assert!(db.message(id)?.labels.contains(&"Label_1".to_owned()));
+    db.integrity()
+}
+
+#[test]
+fn reminder_cancelled_during_reconciliation_is_not_sent_twice() -> Result<()> {
+    let db = Store::memory()?;
+    db.conn.execute_batch(
+        "INSERT INTO reminders VALUES('cancelled',1);
+        CREATE TRIGGER already_removed BEFORE DELETE ON reminders
+        BEGIN DELETE FROM reminders WHERE key=OLD.key; SELECT RAISE(IGNORE); END;",
+    )?;
+    assert!(db.reminder_changes(now())?.is_empty());
+    assert!(db.ids("SELECT ts FROM reminders", [])?.is_empty());
+    Ok(())
+}

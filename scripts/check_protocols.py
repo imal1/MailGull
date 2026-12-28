@@ -4,10 +4,13 @@ from pathlib import Path
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+import argparse
 import base64
 import collections
 import json
 import os
+import plistlib
+import shutil
 import socketserver
 import ssl
 import subprocess
@@ -198,6 +201,7 @@ class Peer(socketserver.BaseRequestHandler):
 
     def pop(self):
         raw = message("POP")
+        oversized = (64 << 20) + 1
         self.send("+OK fixture")
         self.expect("USER pop@example.test")
         self.send("+OK")
@@ -209,11 +213,11 @@ class Peer(socketserver.BaseRequestHandler):
             if cmd == "QUIT":
                 return
             if cmd == "STAT":
-                self.send(f"+OK 1 {len(raw)}")
+                self.send(f"+OK 2 {len(raw) + oversized}")
             elif cmd == "LIST":
-                self.send(f"+OK\r\n1 {len(raw)}\r\n.")
+                self.send(f"+OK\r\n1 {len(raw)}\r\n2 {oversized}\r\n.")
             elif cmd == "UIDL":
-                self.send("+OK\r\n1 test-uidl-item\r\n.")
+                self.send("+OK\r\n1 test-uidl-item\r\n2 oversized-message\r\n.")
             elif cmd == "RETR 1":
                 self.send("+OK")
                 self.conn.sendall(raw+b".\r\n")
@@ -271,13 +275,17 @@ class Peer(socketserver.BaseRequestHandler):
 
 
 def run():
-    output = root/"reports/protocols.json"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", type=Path, default=root)
+    work = parser.parse_args().work_dir.resolve()
+    output = work/"reports/protocols.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="mailgull-peer-") as directory:
         folder = Path(directory)
         tls = issuer(folder)
         servers = []
-        ports = {"WITH_MOVE":1}
+        ports = {"WITH_MOVE":1, "OVERSIZE_POP":1}
         try:
             for name in ("IMAP", "POP", "SMTP"):
                 server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Peer)
@@ -292,7 +300,16 @@ def run():
                        MAILGULL_QA_PORTS=json.dumps(ports))
             env.pop("SSL_CERT_DIR", None)
             binary = Path(os.environ.get("CARGO_TARGET_DIR", root/"target"))/"debug/mailgull"
-            proc = subprocess.run([binary, "--ui-test"], env=env, timeout=140)
+            # Exercise the installed-app update path in a disposable bundle.
+            contents = folder/"MailGull.app"/"Contents"
+            executable = contents/"MacOS"/"MailGull"
+            executable.parent.mkdir(parents=True)
+            shutil.copy2(binary.resolve(), executable)
+            (contents/"Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": "test.mailgull.quality", "CFBundlePackageType": "APPL",
+                "CFBundleExecutable": "MailGull",
+            }))
+            proc = subprocess.run([executable, "--ui-test"], env=env, cwd=work, timeout=140)
         finally:
             for server in servers:
                 server.shutdown()

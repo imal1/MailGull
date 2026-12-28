@@ -507,6 +507,20 @@ fn user_mailbox_move_is_scoped_to_the_active_server_and_keeps_local_tags() -> Re
     );
     assert_eq!(db.ids("SELECT rid FROM imap_items", [])?, [99]);
     assert!(db.ids("SELECT id FROM work", [])?.is_empty());
+    // A second move and an unbound local message must not enqueue remote work.
+    assert!(move_to(&db, &ids, &options[0].0, "").is_err());
+    let local = db.upsert(&Message {
+        uid: "local:copy".into(),
+        thread: "copied".into(),
+        ..Default::default()
+    })?;
+    assert!(move_to(&db, &[local], &options[0].0, "").is_err());
+    assert!(db.ids("SELECT id FROM work", [])?.is_empty());
+    db.conn.execute(
+        "UPDATE label_defs SET name=x'ff' WHERE uid=?",
+        [&options[0].0],
+    )?;
+    assert!(destinations(&db, &s).is_err());
     h.join().unwrap();
     Ok(())
 }
@@ -557,5 +571,302 @@ fn remote_junk_or_trash_does_not_reappear_when_local_snooze_expires() -> Result<
         assert_eq!(m.snooze, 0);
     }
     assert!(db.ids("SELECT id FROM work", [])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn list_preserves_quoted_names_decodes_modified_utf7_and_orders_special_folders() -> Result<()> {
+    let (port, h) = fixture(1, |_, s| {
+        let mut p = Peer::tls(s);
+        p.login_imap(false);
+        let mut replies = vec![
+            r#"* LIST () NIL """#.to_owned(),
+            r#"* LIST () "." "Projects.a\"b\\c""#.into(),
+            r#"* LIST () NIL Sales&-Marketing"#.into(),
+        ];
+        for (flag, name) in [
+            ("\\Junk", "remotejunk"),
+            ("\\Drafts", "remotedrafts"),
+            ("\\All", "remoteall"),
+            ("\\Flagged", "remoteimportant"),
+            ("\\Important", "remotepriority"),
+            ("", "已發送"),
+            ("", "回收站"),
+            ("", "垃圾邮件"),
+            ("", "草稿箱"),
+            ("", "归档"),
+            ("", "所有邮件"),
+            ("", "A&unfinished"),
+            ("", "&!!!-"),
+            ("", "&AA-"),
+            ("", "&2AA-"),
+        ] {
+            replies.push(format!("* LIST ({flag}) \"/\" \"{name}\""));
+        }
+        p.imap(LIST, &replies.join("\r\n"));
+        p.bye();
+    });
+    let mut server = imap::Imap::login(&client(&config(Receive::Imap, port, 465)).login(false))?;
+    let folders = server.folders()?;
+    assert_eq!(folders[0].name, "INBOX");
+    assert_eq!(folders.last().unwrap().role, "ALL");
+    let by_name = |name: &str| folders.iter().find(|f| f.name == name).unwrap();
+    assert_eq!(by_name("Sales&-Marketing").title, "Sales&Marketing");
+    assert_eq!(by_name("Projects.a\"b\\c").title, "Projects/a\"b\\c");
+    for name in ["A&unfinished", "&!!!-", "&AA-", "&2AA-"] {
+        assert_eq!(by_name(name).title, name);
+    }
+    for (name, role) in [
+        ("remotejunk", "SPAM"),
+        ("remotedrafts", "DRAFT"),
+        ("remoteall", "ALL"),
+        ("remoteimportant", "STARRED"),
+        ("remotepriority", "IMPORTANT"),
+        ("已發送", "SENT"),
+        ("回收站", "TRASH"),
+        ("垃圾邮件", "SPAM"),
+        ("草稿箱", "DRAFT"),
+        ("归档", "ARCHIVE"),
+        ("所有邮件", "ALL"),
+    ] {
+        assert_eq!(by_name(name).role, role);
+    }
+    assert!(server.select("INBOX\r\nLOGOUT", true).is_err());
+    server.quit();
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn malformed_imap_frames_are_never_used_as_mailbox_state() -> Result<()> {
+    for reply in [
+        "* LIST () NIL \"unfinished",
+        "* LIST () NIL {4097}",
+        "* OK {21}",
+        "M4 UNKNOWN",
+        "+ unexpected",
+        "* BYE shutdown",
+        "X1 OK wrong tag",
+    ] {
+        let (port, h) = fixture(1, move |_, s| {
+            let mut p = Peer::tls(s);
+            p.login_imap(false);
+            p.expect(&format!("M4 {LIST}"));
+            p.say(reply);
+        });
+        let mut server =
+            imap::Imap::login(&client(&config(Receive::Imap, port, 465)).login(false))?;
+        assert!(server.folders().is_err(), "{reply}");
+        h.join().unwrap();
+    }
+    for invalid in [
+        "UID COUNT 0 COUNT 0",
+        "UID UNKNOWN 1",
+        "UID ALL 1 MODSEQ bad",
+    ] {
+        assert!(imap::esearch(invalid.split_ascii_whitespace(), "M4").is_err());
+    }
+    assert_eq!(
+        imap::esearch("UID ALL 5 MODSEQ 99".split_ascii_whitespace(), "M4")?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn authentication_refuses_skipped_payload_and_disallowed_methods() {
+    let (port, h) = fixture(5, |i, s| {
+        let mut p = Peer::tls(s);
+        if i == 0 {
+            p.say("* BYE");
+            return;
+        }
+        p.say("* OK");
+        if i == 1 || i == 2 {
+            p.imap("CAPABILITY", "* CAPABILITY IMAP4rev1 LOGINDISABLED");
+            return;
+        }
+        p.imap("CAPABILITY", "* CAPABILITY IMAP4rev1 AUTH=PLAIN");
+        p.expect("M2 AUTHENTICATE PLAIN");
+        if i == 3 {
+            p.say("M2 OK no payload");
+            return;
+        }
+        p.say("+ challenge");
+        p.expect(&STANDARD.encode(format!("\0{USER}\0{PASSWORD}")));
+        p.say("+ unexpected");
+        p.expect("");
+        p.say("M2 NO failed");
+    });
+    let mut c = client(&config(Receive::Imap, port, 465));
+    for i in 0..5 {
+        c.cfg.auth = if i == 2 { Auth::Google } else { Auth::Password };
+        assert!(imap::Imap::login(&c.login(false)).is_err());
+    }
+    h.join().unwrap();
+}
+
+#[test]
+fn condstore_rejection_and_partial_metadata_fall_back_to_full_fetch() -> Result<()> {
+    let (port, h) = fixture(1, |_, s| {
+        let mut p = Peer::tls(s);
+        p.say("* OK");
+        p.imap("CAPABILITY", "* CAPABILITY IMAP4rev1");
+        p.imap(&format!("LOGIN \"{USER}\" \"{PASSWORD}\""), "");
+        p.imap("CAPABILITY", "* CAPABILITY IMAP4rev1 CONDSTORE");
+        p.expect("M4 SELECT \"INBOX\" (CONDSTORE)");
+        p.say("M4 BAD unsupported");
+        p.imap(
+            "SELECT \"INBOX\"",
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 11]\r\n* OK [READ-ONLY]",
+        );
+        p.select_box("Archive", 1, 12, 9);
+        p.imap("UID SEARCH ALL", "* SEARCH 6");
+        p.imap("UID FETCH 1:* (UID FLAGS RFC822.SIZE) (CHANGEDSINCE 5)", "");
+        p.imap(ALL, "* 1 FETCH (UID 6 FLAGS (\\Seen) RFC822.SIZE 22)");
+        p.imap(ALL, "");
+        p.expect(&format!("M11 {ALL}"));
+        p.say("* 1 FETCH malformed");
+        p.expect("M12 UID SEARCH HEADER Message-ID \"<m@example.test>\"");
+        p.say("* SEARCH 1 1");
+        p.expect("M13 APPEND \"Sent\" (\\Seen) {3}");
+        p.say("M13 NO quota");
+        p.bye();
+    });
+    let mut server = imap::Imap::login(&client(&config(Receive::Imap, port, 465)).login(false))?;
+    let inbox = server.select("INBOX", false)?;
+    assert!(!inbox.writable && inbox.modseq == 0);
+    let archive = server.select("Archive", true)?;
+    let known = std::collections::BTreeMap::from([(5, 0)]);
+    let got = server.metadata(&archive, 5, &known)?;
+    assert!(got[&6].seen && !got.contains_key(&5));
+    for _ in 0..2 {
+        assert!(server.metadata(&archive, 0, &known).is_err());
+    }
+    assert!(server.find("m@example.test").is_err());
+    assert!(server.append("Sent", b"abc").is_err());
+    server.quit();
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn remote_changes_do_not_target_missing_readonly_or_reused_uids() -> Result<()> {
+    let (port, h) = fixture(3, |i, s| {
+        let mut p = Peer::tls(s);
+        p.login_imap(false);
+        match i {
+            0 => {
+                p.imap(
+                    "SELECT \"INBOX\" (CONDSTORE)",
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [READ-ONLY]",
+                );
+                p.bye();
+            }
+            1 => p.imap(
+                "SELECT \"INBOX\" (CONDSTORE)",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 11]",
+            ),
+            _ => p.imap(LIST, INBOX),
+        }
+    });
+    let cfg = config(Receive::Imap, port, 465);
+    let (db, s) = mailbox(&cfg);
+    let id = db.upsert(&Message {
+        uid: "imap:1".into(),
+        thread: "cached".into(),
+        labels: vec!["INBOX".into()],
+        ..Default::default()
+    })?;
+    let source = cfg.source();
+    db.conn.execute(
+        "INSERT INTO imap_items VALUES(?1,'INBOX',10,9,?2,0,'digest','INBOX')",
+        rusqlite::params![source, id],
+    )?;
+    let mut delivery = Delivery::default();
+    for (uid, tag) in [
+        ("missing", "TRASH"),
+        ("imap:1", "SPAM"),
+        ("imap:1", "STARRED"),
+    ] {
+        db.enqueue(
+            "labels",
+            uid,
+            0,
+            &serde_json::to_string(&Delta::new(&[tag], &[]))?,
+        )?;
+        assert_eq!(
+            delivery
+                .process(&db, &s, true, || Ok(client(&cfg)))?
+                .as_deref(),
+            Some("local-only")
+        );
+    }
+    drop(delivery);
+    db.enqueue(
+        "labels",
+        "imap:1",
+        0,
+        &serde_json::to_string(&Delta::new(&["UNREAD"], &[]))?,
+    )?;
+    assert!(
+        task(&db, &s, &cfg)
+            .unwrap_err()
+            .to_string()
+            .contains("重建")
+    );
+    db.enqueue("append", "m@example.test", 0, "snapshot")?;
+    assert!(
+        task(&db, &s, &cfg)
+            .unwrap_err()
+            .to_string()
+            .contains("已发送文件夹")
+    );
+    assert_eq!(outbox::sync_issues(&db)?.len(), 2);
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn batch_limits_deletion_during_fetch_and_removed_folders_reconcile_atomically() -> Result<()> {
+    let (port, h) = fixture(1, |_, s| {
+        let mut p = Peer::tls(s);
+        p.login_imap(false);
+        p.imap(LIST, INBOX);
+        p.select_box("INBOX", 3, 5, 6);
+        p.imap(ALL,"* 1 FETCH (UID 1 FLAGS () RFC822.SIZE 100)\r\n* 2 FETCH (UID 2 FLAGS () RFC822.SIZE 4194304)\r\n* 3 FETCH (UID 3 FLAGS () RFC822.SIZE 67108865)");
+        p.body(2, &mail(2), "\\Deleted");
+        p.body(1, &mail(1), "");
+        p.bye();
+    });
+    let cfg = config(Receive::Imap, port, 465);
+    let (db, _) = mailbox(&cfg);
+    db.edit_settings(|s| {
+        s.filters.push(Rule {
+            query: "subject:Reports".into(),
+            changes: Delta::new(&["local:filing"], &[]),
+            ..Default::default()
+        })
+    })?;
+    let old = db.upsert(&Message {
+        uid: "imap:orphan".into(),
+        thread: "cached".into(),
+        ..Default::default()
+    })?;
+    db.conn.execute(
+        "INSERT INTO imap_items VALUES(?1,'retired',1,1,?2,0,'digest','ARCHIVE')",
+        rusqlite::params![cfg.source(), old],
+    )?;
+    let stats = sync::run(&db, &client(&cfg), |_| true)?;
+    assert_eq!((stats.added, stats.skipped), (1, 1));
+    assert!(db.message(old).is_err());
+    let ids = db.ids("SELECT id FROM mail", [])?;
+    assert_eq!(ids.len(), 1);
+    assert!(
+        db.message(ids[0])?
+            .labels
+            .contains(&"local:filing".to_owned())
+    );
+    h.join().unwrap();
     Ok(())
 }

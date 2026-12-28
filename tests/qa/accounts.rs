@@ -130,7 +130,7 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     render(window, Some("mail-dark"), cx)?;
     action(window, Act::Close, cx)?;
     action(window, Act::ToggleSetting("dark"), cx)?;
-    Ok(())
+    validation(window, cx)
 }
 
 pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize> {
@@ -168,7 +168,7 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
             edit(window, k, v, cx)?;
         }
         choose(window, Action::Confirm, cx)?;
-        choose(window, Action::Submit(false), cx)?;
+        workflows::press(window, "enter", cx)?;
         wait_for(window, cx, "probe result", |app| {
             app.server.pending.is_none()
         })
@@ -184,6 +184,7 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
             Ok::<_, anyhow::Error>(())
         })??;
         choose(window, Action::Submit(true), cx)?;
+        workflows::draw(window, cx)?;
         wait_for(window, cx, "connect and select", |app| {
             app.account() == address || app.server.result.is_some()
         })
@@ -247,7 +248,11 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
         .await?;
         action(window, Act::Refresh, cx)?;
         wait_for(window, cx, "incremental sync", |app| {
-            app.status.starts_with("已同步")
+            if !imap && ports.contains_key("OVERSIZE_POP") {
+                app.status.contains("已跳过 1 封超大邮件")
+            } else {
+                app.status.starts_with("已同步")
+            }
         })
         .await?;
         window.update(cx, |app, _, _| {
@@ -309,6 +314,8 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
             render(window, Some("mail-configured"), cx)?;
         }
         choose(window, Action::Edit, cx)?;
+        workflows::draw(window, cx)?;
+        workflows::press(window, "shift-tab", cx)?;
         ensure!(window.update(cx, |app, _, cx| app.server.editing
             && app.get("mx_password", cx).is_empty()
             && app.read_server(cx).incoming.port == ports[name])?);
@@ -402,7 +409,36 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
             }
             Ok::<_, anyhow::Error>(())
         })??;
-        if !imap {
+        let db = runtime::open_account(address)?;
+        if !imap || move_test {
+            let mut uncertain = Draft::blank();
+            uncertain.to = "receiver@example.test".into();
+            uncertain.subject = "Unknown delivery".into();
+            let id = outbox::schedule(&db, &uncertain, address, now() + 3600)?;
+            db.conn
+                .execute("UPDATE work SET status='verify' WHERE id=?", [id])?;
+            action(window, Act::Verify(id), cx)?;
+            wait_for(window, cx, "missing IMAP or POP receipt", |app| {
+                app.banner
+                    .as_ref()
+                    .is_some_and(|b| b.message.contains("未找到"))
+            })
+            .await?;
+            ensure!(db.ids("SELECT id FROM work WHERE status='failed'", [])? == [id]);
+            action(window, Act::UndoSend(id), cx)?;
+            ensure!(window.update(cx, |app, _, cx| app.get("subject", cx)
+                == "Unknown delivery")?);
+            action(window, Act::Discard, cx)?;
+        }
+        if imap {
+            let delta = serde_json::to_string(&Delta::new(&["STARRED"], &[]))?;
+            db.enqueue("labels", "imap:removed", now(), &delta)?;
+            wait_for(window, cx, "disappeared IMAP message", |app| {
+                app.status.contains("已在本机更新")
+            })
+            .await?;
+            ensure!(db.ids("SELECT id FROM work", [])?.is_empty());
+        } else {
             render(window, Some("mail-sent"), cx)?;
         }
     }
@@ -416,6 +452,7 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
         .await?;
         let settings = window.update(cx, |app, _, _| app.settings.clone())?;
         action(window, Act::Toggle(Popup::Disconnect), cx)?;
+        workflows::draw(window, cx)?;
         action(window, Act::Disconnect, cx)?;
         ensure!(window.update(cx, |app, _, _| app.account() == LOCAL
             && !app.directory.accounts.iter().any(|s| s == address))?);
@@ -432,4 +469,102 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
         );
     }
     Ok(2 + usize::from(move_test))
+}
+
+fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
+    use workflows::{draw, press};
+    choose(window, Action::New, cx)?;
+    choose(window, Action::Provider(Some(Provider::Custom)), cx)?;
+    press(window, "enter", cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server
+            .result
+            .as_ref()
+            .is_some_and(|(bad, msg)| *bad && msg.contains("有效的邮箱"))
+    })?);
+    edit(window, "mx_email", "first@example.test", cx)?;
+    for (name, value) in [
+        ("mx_in_host", "in.example.test"),
+        ("mx_out_host", "out.example.test"),
+        ("mx_in_user", "personal"),
+    ] {
+        edit(window, name, value, cx)?;
+    }
+    edit(window, "mx_email", "second@example.test", cx)?;
+    choose(window, Action::Tls(false, Tls::StartTls), cx)?;
+    choose(window, Action::Protocol(Receive::Pop3), cx)?;
+    choose(window, Action::Separate, cx)?;
+    edit(window, "mx_password", "fixture-entry", cx)?;
+    choose(window, Action::Confirm, cx)?;
+    choose(window, Action::Submit(false), cx)?;
+    window.update(cx, |a, _, cx| {
+        let cfg = a.read_server(cx);
+        ensure!(cfg.incoming.host == "in.example.test" && cfg.outgoing.host == "out.example.test");
+        ensure!(cfg.incoming.port == 110 && cfg.incoming.login == "personal");
+        ensure!(
+            a.server
+                .result
+                .as_ref()
+                .is_some_and(|(bad, msg)| *bad && msg.contains("SMTP"))
+        );
+        a.focus("mx_email");
+        Ok::<_, anyhow::Error>(())
+    })??;
+    draw(window, cx)?;
+    press(window, "shift-tab", cx)?;
+    press(window, "tab", cx)?;
+    press(window, "tab", cx)?;
+    choose(window, Action::Separate, cx)?;
+    choose(window, Action::Provider(Some(Provider::Google)), cx)?;
+    draw(window, cx)?;
+    choose(window, Action::GooglePassword, cx)?;
+    draw(window, cx)?;
+    choose(window, Action::GooglePassword, cx)?;
+    choose(window, Action::Submit(true), cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server.pending.is_none()
+            && a.server
+                .result
+                .as_ref()
+                .is_some_and(|(bad, msg)| *bad && msg.contains("回环"))
+    })?);
+    choose(window, Action::Provider(Some(Provider::Outlook)), cx)?;
+    edit(
+        window,
+        "mx_client",
+        "12345678-2222-3333-4444-555555555555",
+        cx,
+    )?;
+    press(window, "shift-tab", cx)?;
+    choose(window, Action::Submit(false), cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server
+            .result
+            .as_ref()
+            .is_some_and(|(bad, msg)| *bad && msg.contains("回环"))
+    })?);
+    // A delayed completion from a dismissed dialog must never overwrite a newer form.
+    window.update(cx, |a, w, cx| {
+        a.server.pending = Some(("active".into(), true));
+        a.server_tab(true, w, cx);
+        a.account_edited("mx_in_host", cx);
+        a.account_result("old".into(), Err("stale".into()), cx);
+    })?;
+    choose(window, Action::Separate, cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server.pending.as_ref().is_some_and(|p| p.0 == "active")
+    })?);
+    draw(window, cx)?;
+    action(window, Act::Close, cx)?;
+    window.update(cx, |a, _, cx| {
+        a.account_result("active".into(), Err("cancelled".into()), cx);
+        ensure!(a.server.pending.is_none());
+        ensure!(
+            a.banner
+                .take()
+                .is_some_and(|b| b.bad && b.message == "cancelled")
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    Ok(())
 }

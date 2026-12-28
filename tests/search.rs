@@ -682,3 +682,79 @@ fn frequent_postings_match_fts_after_append_replace_delete_and_rebuild() -> Resu
     db.integrity()?;
     Ok(())
 }
+
+#[test]
+fn date_units_near_ranking_and_invalid_operator_boundaries() -> Result<()> {
+    use chrono::{Local, TimeZone};
+    use mailgull::query;
+    let at = |y, m, d| Local.with_ymd_and_hms(y, m, d, 12, 0, 0).single().unwrap();
+    let base = at(2024, 3, 31);
+    assert_eq!(query::date("1m", true, base)?, at(2024, 2, 29).timestamp());
+    assert_eq!(
+        query::date("1y", true, at(2024, 2, 29))?,
+        at(2023, 2, 28).timestamp()
+    );
+    assert_eq!(query::date("1700000000", false, base)?, 1700000000);
+    for input in ["", "1w", "100001y"] {
+        assert!(query::date(input, true, base).is_err());
+    }
+    assert_eq!(query::size("1.5G")?, 1610612736);
+    for invalid in [
+        r#""foo AROUND 3""#,
+        "a AROUND 10001 b",
+        "is:x AROUND 3 y",
+        "{-}",
+        "( OR )",
+    ] {
+        assert!(query::parse(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(
+        query::parse("opaque:literal")?,
+        query::Expr::Term(String::new(), "opaque:literal".into())
+    );
+    let (db, mut index) = fixture()?;
+    assert_eq!(
+        index
+            .page(
+                &db,
+                "subject:invoice AROUND 2 report",
+                Sort::Relevant,
+                0,
+                50
+            )?
+            .total,
+        1
+    );
+    assert_eq!(index.matching_ids(&db, "{from:Jim OR from:Ann}")?, [1, 2]);
+    assert_eq!(mailgull::search::tokens("a\0b\u{e000}c"), "a b c");
+    Ok(())
+}
+
+#[test]
+fn folder_synonyms_header_fragments_and_evicted_address_masks() -> Result<()> {
+    let (db, mut index) = fixture()?;
+    for (term, expected) in [
+        ("in:all", vec![1, 2, 3]),
+        ("is:unimportant", vec![2, 3]),
+        ("is:unstarred", vec![2, 3]),
+        ("in:bin", vec![5]),
+        ("has:images", vec![]),
+        ("has:calendar", vec![]),
+        ("has:subscription", vec![]),
+        ("list:acme", vec![1]),
+        ("deliveredto:main", vec![1]),
+    ] {
+        assert_eq!(index.matching_ids(&db, term)?, expected, "{term}");
+    }
+    assert!(index.matching_ids(&db, "category:unknown").is_err());
+    let original = index.matching_ids(&db, "from:jim@acme.test")?;
+    for n in 0..70 {
+        assert!(
+            index
+                .matching_ids(&db, &format!("from:unknown{n}@example.test"))?
+                .is_empty()
+        );
+    }
+    assert_eq!(index.matching_ids(&db, "from:jim@acme.test")?, original);
+    Ok(())
+}

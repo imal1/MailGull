@@ -1032,3 +1032,7 @@ impl Mailbox {
         cx.notify();
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "../../tests/qa/window.rs"]
+mod window_tests;

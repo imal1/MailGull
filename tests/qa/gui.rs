@@ -3,8 +3,18 @@
 use super::*;
 #[path = "accounts.rs"]
 mod accounts;
+#[path = "cloud.rs"]
+mod cloud;
+#[path = "composition.rs"]
+mod composition;
 #[path = "fixture.rs"]
 mod fixture;
+#[path = "imports.rs"]
+mod imports;
+#[path = "reader.rs"]
+mod reading;
+#[path = "workflows.rs"]
+mod workflows;
 pub(super) const ACCOUNT: &str = fixture::ACCOUNT;
 
 pub(super) fn prepare(dir: &mut Directory) -> Result<()> {
@@ -160,6 +170,7 @@ async fn label_actions(
     let tid = window.update(cx, |app, _, _| app.page.rows[0].tid)?;
     action(window, Act::Select(tid), cx)?;
     action(window, Act::Toggle(Popup::ApplyLabel), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::Toggle(Popup::LabelEdit), cx)?;
     window.update(cx, |app, _, cx| app.set("label", "工作/客户评审", cx))?;
     action(window, Act::LabelColor("#653e9b".into()), cx)?;
@@ -187,6 +198,7 @@ async fn label_actions(
         "label not applied to selection"
     );
     action(window, Act::EditLabel(id.clone()), cx)?;
+    workflows::draw(window, cx)?;
     window.update(cx, |app, _, cx| app.set("label", "工作/归档", cx))?;
     action(window, Act::SaveLabel, cx)?;
     wait_for(window, cx, "rename", |a| {
@@ -202,7 +214,12 @@ async fn label_actions(
     let rule = window.update(cx, |app, _, _| {
         app.settings.filters.last().unwrap().id.clone()
     })?;
+    action(window, Act::Screen(Screen::Settings), cx)?;
+    workflows::draw(window, cx)?;
+    action(window, Act::Close, cx)?;
+    ready(window, rx, cx).await?;
     action(window, Act::ConfirmRemoveRule(rule.clone()), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::Close, cx)?;
     ensure!(
         window.update(cx, |app, _, _| app
@@ -213,10 +230,13 @@ async fn label_actions(
         "cancel removed rule"
     );
     action(window, Act::ConfirmRemoveRule(rule.clone()), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::RemoveRule(rule), cx)?;
     wait_for(window, cx, "delete rule", |a| a.settings.filters.is_empty()).await?;
     action(window, Act::EditLabel(id.clone()), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::Toggle(Popup::RemoveLabel), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::DeleteLabel, cx)?;
     wait_for(window, cx, "delete label", |a| {
         !a.folders.iter().any(|(k, _)| k == &id)
@@ -235,6 +255,23 @@ async fn label_actions(
     Ok(())
 }
 async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
+    if !offscreen && window.update(cx, |app, _, _| app.perf.is_some())? {
+        // A hidden GPUI window has no display link. Deliver the frame callbacks
+        // ourselves, leaving normal search results and completion logic intact.
+        let handle = AnyWindowHandle::from(window);
+        while !std::path::Path::new("reports/ui.json").exists() {
+            if !window.update(cx, |app, _, _| app.searching)? {
+                handle.update(cx, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    w.simulate_next_frame(cx);
+                })?;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+        }
+        return Ok(());
+    }
     let (tx, rx) = async_channel::bounded(1);
     if let Some(marker) = std::env::var_os("MAILGULL_TRACE_GATE") {
         let marker = PathBuf::from(marker);
@@ -484,6 +521,7 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     })??;
     render(window, Some("subscriptions"), cx)?;
     action(window, Act::ManageSubscription(id), cx)?;
+    workflows::draw(window, cx)?;
     action(window, Act::Unsubscribe(true), cx)?;
     ensure!(
         window.update(cx, |app, _, cx| app.get("to", cx)
@@ -607,6 +645,9 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     cx.background_executor()
         .timer(Duration::from_millis(80))
         .await;
+    workflows::exercise(window, &rx, cx).await?;
+    composition::run(window, &rx, cx).await?;
+    reading::run(window, &rx, cx).await?;
     window.update(cx, |app, _, cx| {
         app.set("key", "dummy-test-key", cx);
         app.include_hidden = true;
@@ -623,6 +664,28 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         "account isolation failed"
     );
     render(window, Some("welcome"), cx)?;
+    for screen in [
+        Screen::Drafts,
+        Screen::Queue,
+        Screen::Subscriptions,
+        Screen::Settings,
+        Screen::InboxAI,
+    ] {
+        action(window, Act::Screen(screen), cx)?;
+        workflows::draw(window, cx)?;
+    }
+    action(window, Act::Close, cx)?;
+    action(window, Act::Compose, cx)?;
+    workflows::draw(window, cx)?;
+    workflows::press(window, "cmd-enter", cx)?;
+    ensure!(window.update(cx, |app, _, _| {
+        app.banner
+            .take()
+            .is_some_and(|b| b.bad && b.message.contains("请先连接邮箱"))
+    })?);
+    ensure!(window.update(cx, |app, _, _| app.queue.is_empty() && app.draft.is_some())?);
+    action(window, Act::Discard, cx)?;
+    ready(window, &rx, cx).await?;
     accounts::forms(window, cx)?;
     let tls_frames = accounts::lifecycle(window, cx).await?;
     ready(window, &rx, cx).await?;
@@ -687,6 +750,12 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
             && app.queue.is_empty())?,
         "mail drop import"
     );
+    cloud::run(window, &rx, cx)
+        .await
+        .context("offline provider workflows")?;
+    imports::run(window, &rx, cx)
+        .await
+        .context("local file import")?;
     std::fs::write(
         "reports/visual.json",
         serde_json::to_vec_pretty(

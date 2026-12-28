@@ -94,3 +94,125 @@ fn failed_startup_never_creates_a_benchmark_database_or_truncates_a_directory() 
     assert_eq!(fs::read_to_string(file)?, "keep");
     Ok(())
 }
+
+#[test]
+fn benchmark_will_not_open_an_unmarked_protocol_database() -> Result<()> {
+    use mailgull::{
+        mail::{Provider, Receive},
+        model::Settings,
+        store::Store,
+    };
+    let home = Home::new()?;
+    let failed = home
+        .app()
+        .env_remove("MAILGULL_BENCH_DB")
+        .arg("--bench-ui")
+        .output()?;
+    assert_eq!(failed.status.code(), Some(1));
+    let address = "real@example.test";
+    let file = home.0.join("existing.sqlite");
+    let store = Store::open(&file)?;
+    let mut settings = Settings::with_account(address);
+    settings.mail = Some(Provider::Custom.config(address, Receive::Imap));
+    store.save_settings(&settings)?;
+    let output = home
+        .app()
+        .env("MAILGULL_BENCH_DB", file)
+        .arg("--bench-ui")
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr)?.contains("合成普通邮箱"));
+    assert_eq!(store.settings()?.account, address);
+    assert!(store.ids("SELECT id FROM mail", [])?.is_empty());
+    Ok(())
+}
+
+#[cfg(feature = "ui-tests")]
+#[test]
+fn hidden_window_drives_search_and_post_paint_callbacks() -> Result<()> {
+    use mailgull::{
+        mail::{Provider, Receive},
+        model::*,
+        store::Store,
+    };
+    let home = Home::new()?;
+    let address = "mailgull@example.test";
+    let file = home.0.join("bench.sqlite");
+    let store = Store::open(&file)?;
+    let mut settings = Settings::with_account(address);
+    settings.mail = Some(Provider::Custom.config(address, Receive::Imap));
+    store.save_settings(&settings)?;
+    store.set("fixture", "mixed-v2")?;
+    // Every benchmark query must return a full first page. This small database
+    // is a functional check, not the 100,000-message performance measurement.
+    store.transaction(|db| {
+        for i in 0..55 {
+            db.upsert(&Message {
+                uid: format!("item-{i}"),
+                thread: format!("t{i}"),
+                ts: now() - i,
+                subject: format!("Review {i}"),
+                from: "member42@example.test".into(),
+                text: "本月电子发票 付款 报销材料 project delivery team12".into(),
+                labels: ["INBOX", "UNREAD", "CATEGORY_UPDATES", "IMPORTANT"]
+                    .map(String::from)
+                    .to_vec(),
+                parts: vec![Part {
+                    name: "report.pdf".into(),
+                    mime: "application/pdf".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })?;
+        }
+        Ok(())
+    })?;
+    drop(store);
+    let empty = home.0.join("separate-home");
+    fs::create_dir(&empty)?;
+    let output = home
+        .app()
+        .args(["--ui-test", "--bench-ui"])
+        .env("MAILGULL_BENCH_DB", file)
+        .env("MAILGULL_HOME", &empty)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = home.0.join("reports/ui.json");
+    assert!(
+        report.exists(),
+        "no completed benchmark: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stats: serde_json::Value = serde_json::from_slice(&fs::read(report)?)?;
+    assert_eq!(stats["warm"]["n"], 300);
+    assert_eq!(
+        stats["first"]["n"],
+        stats["queries"].as_array().unwrap().len()
+    );
+    assert_eq!(stats["records"], 55);
+    assert!(stats["warm"]["p50"].as_f64() <= stats["warm"]["p99"].as_f64());
+    assert!(fs::read_dir(empty)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn default_cache_path_respects_home_when_no_override_is_set() -> Result<()> {
+    let home = Home::new()?;
+    let lock = home
+        .0
+        .join("Library/Application Support/MailGull/instance.lock");
+    fs::create_dir_all(&lock)?;
+    let output = home
+        .app()
+        .env_remove("MAILGULL_HOME")
+        .env("HOME", &home.0)
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr)?.contains("无法锁定"));
+    assert!(lock.is_dir());
+    Ok(())
+}

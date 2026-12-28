@@ -369,3 +369,298 @@ fn early_server_filing_keeps_private_bcc_and_never_repeats_smtp_or_append() -> R
     );
     Ok(())
 }
+
+#[test]
+fn smtp_extensions_are_negotiated_before_international_or_large_mail() -> Result<()> {
+    let raw = format!("Subject: 你好\r\n\r\n{}", ".正文\r\n".repeat(9000));
+    let expected = raw.clone();
+    let (port, h) = fixture(2, move |i, s| {
+        let mut p = Peer::tls(s);
+        p.say("220 hello");
+        p.expect("EHLO [127.0.0.1]");
+        if i == 0 {
+            p.say("250-SIZE 10\r\n250 AUTH PLAIN");
+        } else {
+            p.say("250-SMTPUTF8\r\n250-8BITMIME\r\n250 AUTH PLAIN");
+        }
+        let token = STANDARD.encode(format!("\0{USER}\0{PASSWORD}"));
+        p.expect(&format!("AUTH PLAIN {token}"));
+        p.say("334 continue");
+        p.expect(&token);
+        p.say("235 ready");
+        if i == 1 {
+            p.expect(&format!("MAIL FROM:<{USER}> SMTPUTF8 BODY=8BITMIME"));
+            p.say("250 OK");
+            p.expect("RCPT TO:<recipient@example.test>");
+            p.say("250 OK");
+            p.expect("DATA");
+            p.say("354 start");
+            assert_eq!(data(&mut p), expected.as_bytes());
+            p.say("250 sent");
+        }
+        p.expect("QUIT");
+    });
+    let c = client(&config(Receive::Pop3, 995, port));
+    let draft = Draft {
+        to: "recipient@example.test".into(),
+        ..Draft::blank()
+    };
+    let mut smtp = smtp::Smtp::login(&c.login(true))?;
+    let mut uncertain = false;
+    for (body, reason) in [
+        (&raw[..], "国际化"),
+        ("Subject: x\r\n\r\n正文", "8 位"),
+        ("Subject: x\r\n\r\nmessage", "上限"),
+    ] {
+        let e = smtp
+            .deliver(USER, &draft, body.as_bytes(), &mut uncertain)
+            .unwrap_err();
+        assert!(e.to_string().contains(reason), "{e}");
+        assert!(!uncertain);
+    }
+    assert!(
+        smtp.deliver(USER, &Draft::blank(), b"", &mut uncertain)
+            .is_err()
+    );
+    assert!(smtp::transport_copy(b"x:\r\n\r\n\0").is_err());
+    smtp.quit();
+    let mut smtp = smtp::Smtp::login(&c.login(true))?;
+    smtp.deliver(USER, &draft, raw.as_bytes(), &mut uncertain)?;
+    smtp.quit();
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn rejected_oauth_challenges_and_malformed_smtp_never_expose_the_token() {
+    let (port, h) = fixture(6, |i, s| {
+        let mut p = Peer::tls(s);
+        match i {
+            0 => p.say("220?bad separator"),
+            1 => p.say("421 try later"),
+            2 | 3 => {
+                p.say("220 ready");
+                p.expect("EHLO [127.0.0.1]");
+                if i == 2 {
+                    p.say("250 AUTH PLAIN");
+                    return;
+                }
+                p.say("250 AUTH XOAUTH2");
+                assert!(p.line().starts_with("AUTH XOAUTH2 "));
+                p.say("334 continue");
+                p.expect("");
+                p.say(&format!("535 {TOKEN}"));
+            }
+            4 => {
+                p.say("+OK");
+                p.expect("AUTH XOAUTH2");
+                p.say("-ERR unsupported");
+            }
+            _ => {
+                p.say("+OK");
+                assert!(p.line().starts_with("AUTH XOAUTH2 "));
+                p.say("+ challenge");
+                p.expect("");
+                p.say(&format!("-ERR {TOKEN}"));
+            }
+        }
+    });
+    let mut c = client(&config(Receive::Pop3, port, port));
+    c.cfg.auth = Auth::Microsoft;
+    c.user_secret = TOKEN.into();
+    for i in 0..4 {
+        let e = smtp::Smtp::login(&c.login(true)).err().unwrap();
+        assert!(!format!("{e:#}").contains(TOKEN));
+        if i == 1 {
+            assert!(
+                e.downcast_ref::<smtp::Temporary>()
+                    .unwrap()
+                    .to_string()
+                    .contains("421")
+            );
+        }
+    }
+    for auth in [Auth::Microsoft, Auth::Google] {
+        c.cfg.auth = auth;
+        let e = pop::Pop::login(&c.login(false)).err().unwrap();
+        assert!(!format!("{e:#}").contains(TOKEN));
+    }
+    h.join().unwrap();
+}
+
+#[test]
+fn pop_rejects_conflicting_indices_and_skips_oversize_messages() -> Result<()> {
+    let (port, h) = fixture(5, |i, s| {
+        let mut p = Peer::tls(s);
+        p.login_pop(false);
+        p.expect("STAT");
+        if i == 0 {
+            p.say("+OK 0 0");
+            p.expect("QUIT");
+            return;
+        }
+        p.say("+OK 2 300");
+        p.expect("LIST");
+        if i == 1 {
+            p.say("+OK\r\n1 50\r\n1 60\r\n.");
+            return;
+        }
+        p.say("+OK\r\n1 100\r\n2 67108865\r\n.");
+        p.expect("UIDL");
+        if i == 2 {
+            p.say("+OK\r\n1 X\r\n2 X\r\n.");
+            return;
+        }
+        p.say("+OK\r\n1 X\r\n2 Y\r\n.");
+        p.expect("RETR 1");
+        if i == 3 {
+            p.say("+OK\r\n.");
+            return;
+        }
+        p.say("+OK\r\nSubject: test\r\n\r\nHello\r\n.");
+        p.expect("QUIT");
+    });
+    let cfg = config(Receive::Pop3, port, 465);
+    let c = client(&cfg);
+    let (db, _) = mailbox(&cfg);
+    assert_eq!(sync::run(&db, &c, |_| true)?.checked, 0);
+    for _ in 0..3 {
+        assert!(sync::run(&db, &c, |_| true).is_err());
+    }
+    let stats = sync::run(&db, &c, |_| true)?;
+    assert_eq!(stats.skipped, 1);
+    assert_eq!(db.message(1)?.subject, "test");
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn wire_rejects_plain_authentication_command_injection_and_abrupt_eof() -> Result<()> {
+    let (port, h) = fixture(2, |i, s| {
+        if i == 0 {
+            let mut bytes = Vec::new();
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            (&s).read_to_end(&mut bytes).unwrap();
+            assert!(bytes.is_empty());
+        } else {
+            Peer::tls(s).say("encrypted");
+        }
+    });
+    let mut c = client(&config(Receive::Pop3, port, 465));
+    c.cfg.incoming.tls = Tls::StartTls;
+    let mut w = wire::Wire::connect(&c.login(false))?;
+    for value in ["PASS secret", "STLS\r\nPASS secret", "STLS\0"] {
+        assert!(w.command(value).is_err());
+    }
+    assert!(w.write(b"secret").is_err());
+    assert!(wire::is_offline(&w.line().unwrap_err()));
+    drop(w);
+    c.cfg.incoming.tls = Tls::Implicit;
+    let mut w = wire::Wire::connect(&c.login(false))?;
+    assert_eq!(w.line()?, "encrypted");
+    assert!(w.upgrade(&c.login(false)).is_err());
+    h.join().unwrap();
+    assert!(wire::Wire::connect(&c.login(false)).is_err());
+    for (status, offline) in [(-1009, true), (-1001, false)] {
+        let e = crate::native::TransportFailure(status);
+        assert!(e.to_string().contains(&status.to_string()));
+        assert_eq!(wire::is_offline(&e.into()), offline);
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_ack_can_be_resolved_exactly_once_from_an_existing_sent_copy() -> Result<()> {
+    let cfg = config(Receive::Imap, 993, 465);
+    let (db, s) = mailbox(&cfg);
+    let id = outbox::schedule(&db, &template(), USER, now())?;
+    let mid: String = db.conn.query_row(
+        "UPDATE work SET status='verify' WHERE id=? RETURNING uid",
+        [id],
+        |r| r.get(0),
+    )?;
+    let cached = Message {
+        uid: "imap:already-delivered".into(),
+        thread: "sent".into(),
+        rfc_id: mid,
+        from: USER.into(),
+        labels: vec!["SENT".into()],
+        ..Default::default()
+    };
+    let row = db.upsert(&cached)?;
+    assert!(check_uncertain(&db, id)?);
+    assert_eq!(db.ids("SELECT id FROM mail", [])?, [row]);
+    assert!(db.message(row)?.bcc.contains("b@example.test"));
+    assert!(check_uncertain(&db, id).is_err());
+    assert!(
+        Delivery::default()
+            .process(&db, &s, true, || panic!("duplicate SMTP submission"))?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_configuration_wrong_login_and_remote_draft_block_delivery_before_smtp() -> Result<()> {
+    for i in 0..3 {
+        let cfg = config(Receive::Pop3, 995, 465);
+        let (db, mut s) = mailbox(&cfg);
+        let mut draft = template();
+        let mut login = client(&cfg);
+        match i {
+            0 => s.account = "other@example.test".into(),
+            1 => login.account = "other@example.test".into(),
+            _ => draft.gmail_version = "remote-id".into(),
+        }
+        outbox::schedule(&db, &draft, USER, now())?;
+        assert!(
+            Delivery::default()
+                .process(&db, &s, true, || Ok(login))
+                .is_err()
+        );
+        let pending = outbox::list(&db)?;
+        assert_eq!(pending[0].status, "failed");
+        assert!(
+            pending[0]
+                .error
+                .contains(["配置已更改", "身份不符", "Gmail 草稿"][i])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn login_identity_encryption_ports_and_sync_account_are_checked() -> Result<()> {
+    assert_eq!(Tls::StartTls.port(Some(Receive::Imap)), 143);
+    assert_eq!(Tls::StartTls.port(Some(Receive::Pop3)), 110);
+    let mut cfg = config(Receive::Imap, 993, 465);
+    assert!(cfg.normalize("DEMO@mailgull.test").is_err());
+    cfg.separate_password = true;
+    assert!(Client::new(USER, cfg.clone(), PASSWORD.into(), String::new()).is_err());
+    cfg.incoming.login = " ".into();
+    assert!(cfg.normalize(USER).is_err());
+    let mut apple = Provider::Icloud.config(USER, Receive::Imap);
+    apple.receive = Receive::Pop3;
+    assert!(apple.normalize(USER).is_err());
+    let mut google = Provider::Google.config(USER, Receive::Imap);
+    assert!(google.normalize(USER).is_err());
+    let mut ms = Provider::Outlook.config(USER, Receive::Imap);
+    ms.tenant.clear();
+    ms.client_id = "12345678-1234-1234-1234-123456789abc".into();
+    ms.normalize(USER)?;
+    assert_eq!(ms.tenant, "common");
+    ms.outgoing.login = "other@example.test".into();
+    assert!(ms.normalize(USER).is_err());
+    let (db, _) = mailbox(&apple);
+    assert!(sync::run(&db, &client(&ms), |_| true).is_err());
+    let stats = Stats::from(crate::gmail::SyncStats {
+        added: 3,
+        checked: 8,
+        full: true,
+    });
+    assert_eq!(
+        (stats.added, stats.checked, stats.skipped, stats.full),
+        (3, 8, 0, true)
+    );
+    Ok(())
+}
