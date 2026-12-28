@@ -291,7 +291,8 @@ def run():
             env = dict(os.environ, SSL_CERT_FILE=str(folder/"root.pem"), MAILGULL_HOME=str(home),
                        MAILGULL_QA_PORTS=json.dumps(ports))
             env.pop("SSL_CERT_DIR", None)
-            proc = subprocess.run([root/"target/debug/mailgull", "--ui-test"], env=env, timeout=140)
+            binary = Path(os.environ.get("CARGO_TARGET_DIR", root/"target"))/"debug/mailgull"
+            proc = subprocess.run([binary, "--ui-test"], env=env, timeout=140)
         finally:
             for server in servers:
                 server.shutdown()
