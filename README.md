@@ -122,7 +122,7 @@ header:X-Project:MailGull in:anywhere
 
 ## 版本升级
 
-应用支持通过 GitHub Releases（`imal1/MailGull`）检测新版本、校验下载并自动替换重启。默认在正常启动后延迟检查一次，也可在菜单栏“MailGull → 检查更新…”或“设置 → 版本与更新”中手动检查与关闭自动检查。下载时仅允许访问 GitHub 官方 Release API 与资源下载域名，下载令牌不会转发给 CDN 节点；安装前会强制核对 `SHA256SUMS`/GitHub 摘要、`CFBundleIdentifier`、版本号及 `codesign --verify --strict` 签名，再在原目录原子替换并等待旧进程退出后重启。若仓库为私有，可在“设置 → 版本与更新”填写只读 Releases 权限的 GitHub 令牌（保存在本机钥匙串）。
+应用支持通过 GitHub Releases（`imal1/MailGull`）检测新版本、校验下载并自动替换重启。默认在正常启动后延迟检查一次，也可在菜单栏“MailGull → 检查更新…”或“设置 → 版本与更新”中手动检查与关闭自动检查。下载时仅允许访问 GitHub 官方 Release API 与资源下载域名，下载令牌不会转发给 CDN 节点；安装前会强制核对 `SHA256SUMS`/GitHub 摘要、`CFBundleIdentifier`、版本号及 `codesign --verify --strict` 签名，再在原目录原子替换并等待旧进程退出后重启。本仓库已公开，检查更新无需配置 GitHub 令牌。
 
 ## 数据和兼容性
 
@@ -144,6 +144,29 @@ cargo run --locked
 ```
 
 签名默认使用 `codesign --sign -`。设置 `MAILGULL_SIGN_IDENTITY` 可指定本机可用的签名身份。构建启用尺寸优化、LTO、符号剥离、编译路径映射和运行时着色器。打包脚本会核对 ARM64 架构、签名和整个 .app 的逻辑字节数，超过 10,000,000 字节时退出失败。
+
+## 自动化测试与覆盖率
+
+[GitHub Actions](https://github.com/imal1/MailGull/actions/workflows/quality.yml) 在推送到 `main`、提交拉取请求和手动运行时检查以下条件。
+
+- 默认配置和 `ui-tests` 配置都通过 Clippy 零警告检查，并通过 rustfmt。
+- 执行 Rust 测试、macOS 原生接口测试、WebKit 外部请求拦截、双账号回环 TLS 收发和至少 35 个 Metal 窗口画面检查。测试在临时目录中使用合成邮件，模拟远端服务，无需个人凭据。
+- `src/` 的 Rust 和 Objective-C 总行覆盖率至少为 **98%**。Gmail、OAuth、凭据、IMAP、SMTP、协议传输、两类收发队列、同步、MIME、存储与更新等 12 个关键文件各自至少为 **95%**。文件名单见 [coverage_report.py](scripts/coverage_report.py)。
+- 签名后的 arm64 应用包不超过 10,000,000 字节，解压后复核签名、架构、文件摘要和自检结果，检查未包含测试邮箱数据及测试专用接口。
+
+在可使用图形会话的 Apple Silicon Mac 上运行覆盖率检查。
+
+```sh
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --locked --version 0.9.4
+bash scripts/coverage.sh
+```
+
+脚本清理旧的覆盖率记录，用 Rust 和 Xcode 各自的 LLVM 工具采集执行数据。按源码路径和行号合并重复记录，排除测试模块、测试夹具、依赖、示例和构建工具。仅声明模块的文件和 SQL 没有 LLVM 可执行行。缺失生产源码报告、忽略测试或实际比率低于门槛都会失败。这里统计可执行行，分支覆盖率单独计算时可能不同。
+
+`reports/coverage/lcov.info` 保存逐行结果，`lines.json` 包含各文件和总数。Actions 将测试日志、检查结果和覆盖率报告保存为 `coverage` 构件，保留 14 天。
+
+## 完整验收
 
 ```sh
 ./scripts/verify.py --trace

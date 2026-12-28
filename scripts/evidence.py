@@ -56,7 +56,7 @@ def digest(paths):
 
 steps = read("verification")
 done = {item["name"] for item in steps if item["exit"] == 0}
-require({"format","lint","lint-qa","rust-tests","ui","language","engine","render","mail-render","package","roundtrip"} <= done,
+require({"format","lint","lint-qa","rust-tests","rust-ui-tests","coverage-gate","bridge","ui","language","engine","render","mail-render","package","roundtrip"} <= done,
         "scripts/verify.py")
 app = read("package")
 install = read("install")
@@ -103,7 +103,7 @@ trace = read("metal") if "metal" in done else None
 models = read("local-models") if "model-list" in done else None
 require(app["bytes"] == sum(app["files"].values()) <= 10_000_000, "bundle size")
 require(langs["passed"] and langs["rustPercent"] >= 60, "Tokei")
-require(install["status"] == "passed" and install["noBuildPaths"] and install["systemOnly"] and install["architecture"] == "arm64", "installation")
+require(install["status"] == "passed" and install["noBuildPaths"] and install["noTestMailbox"] and install["systemOnly"] and install["architecture"] == "arm64", "installation")
 require(set(app["files"]) == set(install["files"]), "app files")
 require(hashlib.sha256(Path(install["archive"]).read_bytes()).hexdigest() == install["sha256"], "ZIP")
 require(ui["status"] == "passed" and tests and all(t["status"] == "passed" for t in tests), "tests")
@@ -191,14 +191,14 @@ sections = [f"""# MailGull 验收记录
 
 - Tokei 统计生产源码共 {langs["total"]:,} 行代码，其中 Rust {langs["code"]["Rust"]:,} 行，占 {langs["rustPercent"]:.3f}%。统计范围为 src 下的 Rust、Objective-C 和 SQL，排除单元测试、端到端测试、示例、构建脚本、依赖和生成物。
 - 已签名的 MailGull.app 按全部文件逻辑字节数求和，共 {app["bytes"]:,} 字节。上限为 10,000,000 字节。可执行文件、图标、第三方声明、Info.plist 和签名均计入。数据文件、测试数据及外部模型均未随应用分发。
-- 发行包是 {install["architecture"]} 单架构，使用{variant}及 Hardened Runtime。已用 codesign 严格核验签名、lipo 核验架构、otool 核验只链接系统库。解压后的可执行文件已检查，不包含构建机器的用户目录和项目目录绝对路径。未做 Apple 公证或其他 Mac 的 Gatekeeper 验收。
+- 发行包是 {install["architecture"]} 单架构，使用{variant}及 Hardened Runtime。已用 codesign 严格核验签名、lipo 核验架构、otool 核验只链接系统库。解压后的可执行文件已检查，不包含构建机器的用户目录、项目目录绝对路径及测试邮箱标记。旧启动参数被拒绝，未创建任何邮箱文件。未做 Apple 公证或其他 Mac 的 Gatekeeper 验收。
 - 归档体积为 {install["zipBytes"]:,} 字节。使用 ditto 在独立目录解包，对比所有文件的 SHA-256，复验签名，运行解压后的可执行文件，在隔离的空目录中验证单封邮件的索引，完成两次搜索、原生隐藏窗口排版和索引一致性检查。
 - 应用 ZIP 的 SHA-256 为 {install["sha256"]}。
 - 自有生产源码与构建配置的聚合 SHA-256 为 {system["sourceDigest"]}。计算方式见 scripts/evidence.py。
 
 ## 测试范围
 
-Rust 的 {rust_tests} 个测试及原生窗口交互测试均通过。还通过了 rustfmt、默认构建和 UI 测试构建的 Clippy 零警告检查。原生测试从隐藏的 gpui-fast Metal 窗口取得 {len(ui["frames"])} 张画面，涵盖收件箱、会话、分栏、标签、过滤器、撰写、搜索、窄窗口、深色模式、动态表单和 AI 面板。所有数据均为合成邮件。{web_text}
+默认和 UI 测试构建共通过 {rust_tests} 个不同的 Rust 测试。覆盖率门槛的单元测试、macOS 原生接口测试及窗口交互测试均通过。还通过了 rustfmt、默认构建和 UI 测试构建的 Clippy 零警告检查。原生测试从隐藏的 gpui-fast Metal 窗口取得 {len(ui["frames"])} 张画面，涵盖收件箱、会话、分栏、标签、过滤器、撰写、搜索、窄窗口、深色模式、动态表单和 AI 面板。所有数据均为合成邮件。{web_text}
 
 同步测试采用本机模拟 Gmail 响应，覆盖全量及历史同步、游标失效、断点续传、冲突、长时间断网、重复响应、投递结果未知、重试及撤销。对生成的 Gmail 请求体进行 MIME 反解和会话、收件人验证。内容测试覆盖附件副本、移动原文件、异常 EML、损坏或超长的 MBOX 记录、恶意 HTML、AMP 约束、行程和账单更新。搜索测试还覆盖了写入期间的读一致性、缓存失效、高级搜索回填、连续输入更新和键鼠选取会话。模型测试使用只监听回环地址的脚本服务器，覆盖流式及整包响应、来源编号、拒绝重定向、不可用与未确认推理环境。
 

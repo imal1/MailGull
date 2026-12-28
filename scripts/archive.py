@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory(dir=root / "target", prefix="roundtrip-") as ch
     contents = executable.read_bytes()
     if any(os.fsencode(p) in contents for p in (Path.home(),root) if p != p.parent):
         raise SystemExit("Release executable embeds a private build directory")
+    if any(marker in contents for marker in (
+        b"fixture@example.test", b"qa-responses.json", b"test-login-only", "产品设计周报 · 第 42 期".encode()
+    )):
+        raise SystemExit("Release includes synthetic mailbox data or the test bridge")
     signature = subprocess.run(["codesign","-dv","--verbose=2",str(copy)],check=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,text=True).stdout
     if "Identifier=app.mailgull.mac" not in signature or "runtime)" not in signature:
@@ -62,6 +66,10 @@ with tempfile.TemporaryDirectory(dir=root / "target", prefix="roundtrip-") as ch
         raise SystemExit("Release executable does not link CoreText (missing font-kit)")
     home = temp / "isolated"
     home.mkdir(mode=0o700)
+    retired = subprocess.run([executable, "--demo"], env=dict(os.environ, MAILGULL_HOME=str(home)),
+                             cwd=temp, timeout=15, capture_output=True)
+    if retired.returncode != 2 or any(home.iterdir()):
+        raise SystemExit("Retired startup option opened a mailbox")
     raw = subprocess.check_output([str(executable),"--self-check"],text=True,env=dict(os.environ,
         MAILGULL_HOME=str(home)),cwd=temp,timeout=50)
     diagnostic = json.loads(raw.strip().splitlines()[-1])
@@ -70,7 +78,7 @@ with tempfile.TemporaryDirectory(dir=root / "target", prefix="roundtrip-") as ch
         raise SystemExit("Release self-check did not pass")
     zipfile.replace(archive)
     evidence = {"status":"passed","signing":"codesign --verify --strict", "package":str(app.relative_to(root)),
-           "noBuildPaths":True,"adhoc":"Signature=adhoc" in signature,"minimumOS":minimum,"runtime":True,
+           "noBuildPaths":True,"noTestMailbox":True,"adhoc":"Signature=adhoc" in signature,"minimumOS":minimum,"runtime":True,
            "architecture":architecture, "archive":str(archive.relative_to(root)), "zipBytes":archive.stat().st_size,
            "sha256":digest(archive), "files":manifest(copy), "systemOnly":True,
            "libraries":libs,"check":diagnostic}

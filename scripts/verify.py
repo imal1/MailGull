@@ -53,10 +53,15 @@ execute("format", "cargo", "fmt", "--all", "--", "--check")
 for label, extra in (("lint", []), ("lint-qa", ["--features", "ui-tests"])):
     execute(label, "cargo", "clippy", "--locked", "--all-targets", *extra, "--", "-D", "warnings")
 run = execute("rust-tests", "cargo", "test", "--locked", "--", "--color", "never")
-tests = [{"name":name, "status":"passed"} for name in re.findall(r"^test (.+?) \.\.\. ok$", run, re.M)]
+run += execute("rust-ui-tests", "cargo", "test", "--locked", "--features", "ui-tests",
+               "--bin", "mailgull", "--test", "startup", "--", "--color", "never")
+names = re.findall(r"^test (.+?) \.\.\. ok$", run, re.M)
+tests = [{"name":name, "status":"passed"} for name in dict.fromkeys(names)]
 passed = sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", run, re.M))
-if not tests or passed != len(tests) or re.search(r"\b[1-9]\d* (ignored|failed)", run):
+if not tests or passed != len(names) or re.search(r"\b[1-9]\d* (ignored|failed)", run):
     raise SystemExit("Could not account for every Rust test")
+execute("coverage-gate", sys.executable, "-m", "unittest", "discover", "-s", "tests/qa", "-p", "test_*.py")
+execute("bridge", sys.executable, "scripts/check_bridge.py")
 execute("ui-build", "cargo", "build", "--locked", "--features", "ui-tests", "--bin", "mailgull")
 if args.greenmail:
     execute("greenmail", sys.executable, "scripts/check_greenmail.py", str(args.greenmail))

@@ -15,8 +15,8 @@ index = json.loads((evidence / "verification.json").read_text())
 steps = {item["name"] for item in index if item["exit"] == 0}
 source = [Path(item) for item in (
     "Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".gitignore",
-    ".cargo/config.toml", "resources/Info.plist", "README.md", "VALIDATION.md")]
-for folder, suffixes in (("src", (".rs",".m",".sql")), ("tests", (".rs",".m")), ("examples", (".rs",)),
+    ".github/workflows/quality.yml", ".cargo/config.toml", "resources/Info.plist", "README.md", "VALIDATION.md")]
+for folder, suffixes in (("src", (".rs",".m",".sql")), ("tests", (".rs",".m",".py")), ("examples", (".rs",)),
                          ("scripts", (".py",".swift",".sh"))):
     source.extend(p for p in Path(folder).rglob("*") if p.suffix in suffixes)
 reports = ["acceptance","benchmarks","comparison","engine","environment","gpu-varied","gpu-input","new-file","paired-files","languages","offscreen-1",
