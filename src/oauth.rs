@@ -10,21 +10,10 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    path::Path,
     time::{Duration, Instant},
 };
 use url::{Url, form_urlencoded};
 
-#[derive(Deserialize)]
-pub(crate) struct Desktop {
-    pub client_id: String,
-    #[serde(default)]
-    pub client_secret: String,
-}
-#[derive(Deserialize)]
-struct File {
-    installed: Desktop,
-}
 #[derive(Deserialize)]
 pub(crate) struct Tokens {
     pub access_token: String,
@@ -81,19 +70,14 @@ fn parse_callback(line: &str, state: &str) -> Result<String> {
         .filter(|v| !v.is_empty())
         .context("授权服务未返回授权码")
 }
-pub(crate) fn desktop(file: &Path) -> Result<Desktop> {
-    ensure!(
-        file.metadata()?.len() < 65536,
-        "请选择 Google 桌面客户端配置 JSON"
-    );
-    let config: File = serde_json::from_slice(&std::fs::read(file)?)
-        .context("请选择 Google 桌面客户端配置 JSON，需含 installed 字段")?;
-    let desktop = config.installed;
-    ensure!(
-        desktop.client_id.ends_with(".apps.googleusercontent.com"),
-        "请检查 OAuth 客户端 ID"
-    );
-    Ok(desktop)
+pub fn google_client_id() -> Option<&'static str> {
+    option_env!("MAILGULL_GOOGLE_CLIENT_ID").filter(|id| valid_google_id(id))
+}
+pub(crate) fn valid_google_id(id: &str) -> bool {
+    id.strip_suffix(".apps.googleusercontent.com")
+        .is_some_and(|name| {
+            !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 pub(crate) struct Grant {
     pub code: String,
@@ -182,21 +166,23 @@ pub(crate) fn request_code(
         redirect,
     })
 }
-pub fn authorize(file: &Path) -> Result<String> {
-    let desktop = desktop(file)?;
+pub fn authorize(client_id: &str) -> Result<String> {
+    ensure!(
+        valid_google_id(client_id),
+        "当前版本暂不支持 Google 网页登录"
+    );
     let Grant {
         code,
         verifier,
         redirect,
     } = request_code(
-        &desktop.client_id,
+        client_id,
         "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic",
         None,
         "",
     )?;
     let tokens = obtain(payload(&[
-        ("client_id", &desktop.client_id),
-        ("client_secret", &desktop.client_secret),
+        ("client_id", client_id),
         ("code", &code),
         ("code_verifier", &verifier),
         ("grant_type", "authorization_code"),
@@ -234,8 +220,9 @@ pub fn authorize(file: &Path) -> Result<String> {
         settings.mail.is_none(),
         "这个地址已有普通邮箱缓存，请从普通邮箱设置重新连接"
     );
-    settings.oauth_client_id = desktop.client_id;
-    let private = serde_json::to_string(&(desktop.client_secret, tokens.refresh_token))?;
+    settings.oauth_client_id = client_id.to_owned();
+    // Preserve the existing Keychain layout for accounts from earlier versions.
+    let private = serde_json::to_string(&("", tokens.refresh_token))?;
     native::put_secret(&format!("gmail:{address}"), &private)?;
     db.save_settings(&settings)?;
     Ok(address)
@@ -264,12 +251,15 @@ impl Access {
             let raw = native::secret(&format!("gmail:{}", self.account))?
                 .context("请重新连接 Google 账号")?;
             let (secret, refresh): (String, String) = serde_json::from_str(&raw)?;
-            let tokens = obtain(payload(&[
-                ("client_id", &self.client),
-                ("client_secret", &secret),
-                ("refresh_token", &refresh),
+            let mut fields = vec![
+                ("client_id", self.client.as_str()),
+                ("refresh_token", refresh.as_str()),
                 ("grant_type", "refresh_token"),
-            ]))?;
+            ];
+            if !secret.is_empty() {
+                fields.push(("client_secret", &secret));
+            }
+            let tokens = obtain(payload(&fields))?;
             self.expires = now() + tokens.expires_in;
             self.token = tokens.access_token;
             if !tokens.refresh_token.is_empty() && tokens.refresh_token != refresh {

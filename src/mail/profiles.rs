@@ -192,7 +192,7 @@ impl Provider {
             Self::Tencent => "腾讯企业邮",
             Self::Netease => "网易企业邮",
             Self::Alibaba => "阿里邮箱",
-            Self::Google => "Gmail 协议",
+            Self::Google => "Gmail",
             Self::Custom => "自定义",
         }
     }
@@ -201,13 +201,9 @@ impl Provider {
             Self::Qq | Self::N163 | Self::N126 | Self::Yeah => {
                 "请先在网页邮箱开启收发协议并生成客户端授权码。"
             }
-            Self::Outlook | Self::Microsoft365 => {
-                "请启用所选协议及 SMTP AUTH，使用已注册的桌面应用 ID 授权。"
-            }
+            Self::Outlook | Self::Microsoft365 => "请确认邮箱已启用所选收信协议和 SMTP AUTH。",
             Self::Icloud => "iCloud 仅支持 IMAP。请使用 Apple 账户生成的 App 专用密码。",
-            Self::Google => {
-                "可用 Google 桌面 OAuth 或应用专用密码。使用 Gmail API 可获得完整标签同步。"
-            }
+            Self::Google => "请勿在 MailGull 中输入 Google 账号的登录密码。",
             Self::Netease | Self::Tencent | Self::Alibaba => {
                 "请核对企业管理员提供的服务器地址、加密端口及授权方式。"
             }
@@ -344,14 +340,14 @@ impl Config {
                 }
                 ensure!(
                     is_guid(&self.client_id),
-                    "请填写 Microsoft 桌面应用的客户端 ID"
+                    "当前版本暂不支持 Microsoft 网页登录"
                 );
                 ensure!(
                     matches!(
                         self.tenant.as_str(),
                         "common" | "organizations" | "consumers"
                     ) || is_guid(&self.tenant),
-                    "租户应为 common、organizations、consumers 或租户 ID"
+                    "Microsoft 组织信息无效，请重新连接"
                 );
                 ensure!(
                     implicit
@@ -367,9 +363,8 @@ impl Config {
             Auth::Google => {
                 self.tenant.clear();
                 ensure!(
-                    self.client_id.ends_with(".apps.googleusercontent.com")
-                        && safe(&self.client_id),
-                    "请选择 Google 桌面应用 OAuth JSON"
+                    crate::oauth::valid_google_id(&self.client_id),
+                    "当前版本暂不支持 Google 网页登录"
                 );
                 let input = if self.receive == Receive::Imap {
                     "imap.gmail.com"

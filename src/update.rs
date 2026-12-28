@@ -13,7 +13,6 @@ use std::{
 
 pub const REPO: &str = "imal1/MailGull";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const TOKEN_KEY: &str = "mailgull:github-token";
 const LATEST_URL: &str = "https://api.github.com/repos/imal1/MailGull/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/imal1/MailGull/releases";
 const BUNDLE_ID: &str = "app.mailgull.mac";
@@ -93,33 +92,6 @@ pub struct Release {
 pub enum CheckResult {
     UpToDate { latest: String },
     Available(Release),
-}
-
-pub fn has_token() -> bool {
-    native::secret(TOKEN_KEY)
-        .ok()
-        .flatten()
-        .is_some_and(|v| !v.trim().is_empty())
-}
-
-pub fn load_token() -> Result<String> {
-    Ok(native::secret(TOKEN_KEY)?
-        .unwrap_or_default()
-        .trim()
-        .to_owned())
-}
-
-pub fn save_token(token: &str) -> Result<()> {
-    let clean = token.trim();
-    ensure!(
-        !clean.is_empty() && !clean.contains(['\r', '\n', '\0']),
-        "GitHub 令牌格式无效"
-    );
-    native::put_secret(TOKEN_KEY, clean)
-}
-
-pub fn delete_token() -> Result<()> {
-    native::delete_secret(TOKEN_KEY)
 }
 
 fn normalize_sha256(raw: &str) -> Option<String> {
@@ -251,26 +223,17 @@ fn check_at(url: &str, current: &str, token: &str, allow_local: bool) -> Result<
                 serde_json::from_slice(&resp.bytes).context("GitHub Release 响应格式无效")?;
             parse_release(&json, current)
         }
-        401 | 403 if token.is_empty() => {
-            bail!(
-                "无法访问 GitHub Release（HTTP {}），请在设置中填写 GitHub 令牌或稍后重试",
-                resp.status
-            )
-        }
         401 | 403 => bail!(
-            "GitHub 令牌无效或缺少 Releases 读取权限（HTTP {}）",
+            "暂时无法访问 GitHub 发布页（HTTP {}），请稍后重试",
             resp.status
         ),
-        404 if token.is_empty() => {
-            bail!("未找到公开 Release（HTTP 404）；若仓库为私有，请在设置中填写 GitHub 令牌")
-        }
         404 => bail!("仓库暂无已发布的正式 Release（HTTP 404）"),
         code => bail!("检查更新失败（HTTP {code}）"),
     }
 }
 
-pub fn check(token: &str) -> Result<CheckResult> {
-    check_at(LATEST_URL, CURRENT, token, false)
+pub fn check() -> Result<CheckResult> {
+    check_at(LATEST_URL, CURRENT, "", false)
 }
 
 fn fetch_asset_following_once(
@@ -606,13 +569,11 @@ fi
 /// after `Ok(())`.
 pub fn download_and_install(
     release: &Release,
-    token: &str,
     on_progress: impl FnMut(u64, u64) + Send,
 ) -> Result<()> {
     let target = current_app_bundle()?;
     let updates_dir = store::base().join("updates");
-    let (mut guard, new_app) =
-        download_and_verify(release, token, &updates_dir, false, on_progress)?;
+    let (mut guard, new_app) = download_and_verify(release, "", &updates_dir, false, on_progress)?;
     let stage_dir = guard.keep();
     if let Err(e) = spawn_swap_helper(std::process::id(), &target, &new_app, &stage_dir, true) {
         let _ = fs::remove_dir_all(&stage_dir);
@@ -985,7 +946,7 @@ mod tests {
             assert!(parse_release(&data, "1.0.0").is_err());
         }
         // Invalid token bytes must be rejected before connecting to GitHub.
-        assert!(check("invalid\nheader").is_err());
+        assert!(check_at(LATEST_URL, CURRENT, "invalid\nheader", false).is_err());
     }
 
     fn respond(replies: Vec<(u16, String)>) -> (String, thread::JoinHandle<()>) {
@@ -1065,7 +1026,7 @@ mod tests {
         assert!(fetch_expected_sha256(&release, "", true).is_err());
         server.join().unwrap();
         assert!(current_app_bundle().is_err());
-        assert!(download_and_install(&release, "", |_, _| panic!("unexpected download")).is_err());
+        assert!(download_and_install(&release, |_, _| panic!("unexpected download")).is_err());
     }
 
     #[test]

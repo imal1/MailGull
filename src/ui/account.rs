@@ -11,8 +11,6 @@ const FIELDS: &[(&str, &str)] = &[
     ("mx_out_port", "端口"),
     ("mx_in_user", "收信登录名"),
     ("mx_out_user", "发信登录名"),
-    ("mx_client", "Microsoft 桌面应用的客户端 ID"),
-    ("mx_tenant", "common 或指定租户"),
 ];
 
 #[derive(Clone)]
@@ -25,10 +23,14 @@ pub(super) enum Action {
     Advanced,
     Tls(bool, Tls),
     GooglePassword,
+    AppPasswordHelp,
     Separate,
     Append,
     Confirm,
-    Submit(bool),
+    Submit,
+    #[cfg(feature = "ui-tests")]
+    Probe,
+    #[cfg(feature = "ui-tests")]
     TestSaved,
 }
 #[derive(Default)]
@@ -47,12 +49,6 @@ pub(super) struct Form {
 fn action(a: Action) -> Act {
     Act::Server(a)
 }
-pub(super) async fn google_client() -> Option<PathBuf> {
-    native::pick("选择 Google OAuth 桌面应用的客户端 JSON", true)
-        .await
-        .into_iter()
-        .next()
-}
 fn allowed(_cfg: &Config, _address: &str) -> Result<()> {
     #[cfg(feature = "ui-tests")]
     if std::env::args_os().any(|arg| arg == "--ui-test") {
@@ -64,12 +60,7 @@ fn allowed(_cfg: &Config, _address: &str) -> Result<()> {
                     .all(|ep| ep.host == "127.0.0.1" && ep.port >= 1024),
             "原生测试仅允许回环地址和合成账号"
         );
-        return Ok(());
     }
-    ensure!(
-        !std::env::args_os().any(|arg| arg == "--ui-test"),
-        "自动化测试中不允许登录真实账号"
-    );
     Ok(())
 }
 impl Mailbox {
@@ -88,7 +79,15 @@ impl Mailbox {
             ..Form::default()
         };
     }
-    fn apply_preset(&mut self, cfg: Config, cx: &mut Context<Self>) {
+    fn apply_preset(&mut self, mut cfg: Config, cx: &mut Context<Self>) {
+        if cfg.client_id.is_empty() {
+            let registered = match cfg.auth {
+                Auth::Google => oauth::google_client_id(),
+                Auth::Microsoft => mail::microsoft_client_id(),
+                Auth::Password => None,
+            };
+            cfg.client_id = registered.unwrap_or_default().to_owned();
+        }
         self.forget_passwords(cx);
         self.server.confirmed = false;
         for (k, v) in [
@@ -96,8 +95,6 @@ impl Mailbox {
             ("mx_in_user", &cfg.incoming.login),
             ("mx_out_host", &cfg.outgoing.host),
             ("mx_out_user", &cfg.outgoing.login),
-            ("mx_client", &cfg.client_id),
-            ("mx_tenant", &cfg.tenant),
         ] {
             self.set(k, v, cx)
         }
@@ -150,7 +147,7 @@ impl Mailbox {
         }
         self.server.result = None;
         match k {
-            "mx_password" | "mx_smtp_password" | "mx_client" | "mx_tenant" => (),
+            "mx_password" | "mx_smtp_password" => (),
             "mx_email" if !self.server.editing => {
                 let address = self.get("mx_email", cx).trim().to_lowercase();
                 let old = &self.server.cfg;
@@ -203,8 +200,6 @@ impl Mailbox {
                 .parse()
                 .unwrap_or(0);
         }
-        cfg.client_id = self.get("mx_client", cx);
-        cfg.tenant = self.get("mx_tenant", cx);
         cfg
     }
     fn needs_check(&self, cfg: &Config) -> bool {
@@ -232,9 +227,6 @@ impl Mailbox {
                 "mx_out_user",
             ]);
         }
-        if f.cfg.auth == Auth::Microsoft {
-            names.extend(["mx_client", "mx_tenant"]);
-        }
         if f.cfg.auth == Auth::Password {
             names.push("mx_password");
             if f.cfg.separate_password {
@@ -254,22 +246,16 @@ impl Mailbox {
             selected.map_or(0, |i| (i + 1) % n)
         };
         match names[target] {
-            "mx_password" | "mx_smtp_password" | "mx_client" | "mx_tenant" => {
-                f.scroll.scroll_to_bottom()
-            }
+            "mx_password" | "mx_smtp_password" => f.scroll.scroll_to_bottom(),
             _ => f.scroll.set_offset(Point::default()),
         }
         self.focus(names[target]);
     }
-    pub(super) fn server_action(
-        &mut self,
-        a: Action,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
+    pub(super) fn server_action(&mut self, a: Action, cx: &mut Context<Self>) -> Result<()> {
         match a {
             Action::New => return self.start_server(false, cx),
             Action::Edit => return self.start_server(true, cx),
+            #[cfg(feature = "ui-tests")]
             Action::TestSaved => {
                 allowed(
                     self.settings.mail.as_ref().context("账号未配置")?,
@@ -339,13 +325,23 @@ impl Mailbox {
                     self.apply_preset(cfg, cx);
                 }
             }
+            Action::AppPasswordHelp => {
+                native::open_https("https://myaccount.google.com/apppasswords")?
+            }
             Action::GooglePassword => {
+                ensure!(
+                    self.server.cfg.provider == Provider::Google,
+                    "请先选择 Gmail"
+                );
                 self.forget_passwords(cx);
                 let cfg = &mut self.server.cfg;
                 cfg.separate_password = false;
                 cfg.auth = if cfg.auth == Auth::Google {
                     Auth::Password
                 } else {
+                    if cfg.client_id.is_empty() {
+                        cfg.client_id = oauth::google_client_id().unwrap_or_default().into();
+                    }
                     Auth::Google
                 };
                 self.focus(if self.server.cfg.auth == Auth::Password {
@@ -366,8 +362,14 @@ impl Mailbox {
             }
             Action::Append => self.server.cfg.append_sent = !self.server.cfg.append_sent,
             Action::Confirm => self.server.confirmed = !self.server.confirmed,
-            Action::Submit(save) => {
-                if let Err(e) = self.submit_account(save, w, cx) {
+            #[cfg(feature = "ui-tests")]
+            Action::Probe => {
+                if let Err(e) = self.submit_account(false, cx) {
+                    self.server.result = Some((true, e.to_string()));
+                }
+            }
+            Action::Submit => {
+                if let Err(e) = self.submit_account(true, cx) {
                     self.server.result = Some((true, e.to_string()));
                 }
             }
@@ -375,7 +377,7 @@ impl Mailbox {
         }
         Ok(())
     }
-    fn submit_account(&mut self, save: bool, w: &Window, cx: &mut Context<Self>) -> Result<()> {
+    fn submit_account(&mut self, save: bool, cx: &mut Context<Self>) -> Result<()> {
         let address = self.get("mx_email", cx).trim().to_lowercase();
         ensure!(
             mime::validate_address(&address) && address == self.server.address,
@@ -390,30 +392,21 @@ impl Mailbox {
             !self.needs_check(&cfg) || self.server.confirmed,
             "请核对收发服务器并勾选确认"
         );
+        cfg.normalize(&address)?;
         let credential = match cfg.auth {
-            Auth::Google => {
-                allowed(&cfg, &address)?;
-                self.file_panel(w, cx, google_client(), move |app, selected, _, cx| {
-                    if let Some(file) = selected
-                        && app.popup == Some(Popup::Server)
-                        && app.server.pending.is_none()
-                        && app.server.address == address
-                        && app.read_server(cx) == cfg
-                    {
-                        app.connect_server(address, cfg, Credential::Google(file), save);
-                    }
-                    Ok(())
-                });
-                return Ok(());
-            }
-            Auth::Microsoft => {
-                cfg.normalize(&address)?;
-                Credential::Microsoft
-            }
+            Auth::Google => Credential::Google,
+            Auth::Microsoft => Credential::Microsoft,
             Auth::Password => {
-                cfg.normalize(&address)?;
-                let incoming = self.get("mx_password", cx);
-                ensure!(!incoming.is_empty(), "请填写客户端授权码或密码");
+                let mut incoming = self.get("mx_password", cx);
+                if cfg.provider == Provider::Google {
+                    incoming.retain(|ch| ch != ' ');
+                    ensure!(
+                        incoming.len() == 16 && incoming.bytes().all(|c| c.is_ascii_alphanumeric()),
+                        "请输入 Google 生成的 16 位应用专用密码"
+                    );
+                } else {
+                    ensure!(!incoming.is_empty(), "请填写客户端授权码或密码");
+                }
                 let outgoing = self.get("mx_smtp_password", cx);
                 ensure!(
                     !cfg.separate_password || !outgoing.is_empty(),
@@ -423,10 +416,6 @@ impl Mailbox {
             }
         };
         allowed(&cfg, &address)?;
-        self.connect_server(address, cfg, credential, save);
-        Ok(())
-    }
-    fn connect_server(&mut self, address: String, cfg: Config, credential: Credential, save: bool) {
         let key = unique();
         self.server.pending = Some((key.clone(), save));
         self.focus("root");
@@ -436,6 +425,7 @@ impl Mailbox {
                 .map_err(|e| e.to_string());
             Ok(Event::MailLogin(key, result))
         });
+        Ok(())
     }
     pub(super) fn account_result(
         &mut self,
@@ -657,7 +647,14 @@ impl Mailbox {
                         cx,
                     )),
             );
-            for group in Provider::ALL.chunks(4) {
+            let choices = Provider::ALL
+                .into_iter()
+                .filter(|p| {
+                    !matches!(p, Provider::Outlook | Provider::Microsoft365)
+                        || mail::microsoft_client_id().is_some()
+                })
+                .collect::<Vec<_>>();
+            for group in choices.chunks(4) {
                 let mut line = row().gap(px(5.));
                 for &provider in group {
                     line = line.child(
@@ -777,49 +774,58 @@ impl Mailbox {
             ));
         }
         if cfg.provider == Provider::Google {
-            body = body.child(
-                row()
-                    .gap(px(9.))
-                    .child(medium(
-                        if cfg.auth == Auth::Google {
-                            "Google OAuth 2.0"
-                        } else {
-                            "应用专用密码"
-                        },
-                        13.,
-                        p.ink,
-                    ))
-                    .child(spacer())
-                    .child(button(
-                        if cfg.auth == Auth::Google {
-                            "使用应用专用密码"
-                        } else {
-                            "使用 Google OAuth"
-                        },
+            let mut line = row()
+                .gap(px(9.))
+                .child(medium(
+                    if cfg.auth == Auth::Password {
+                        "应用专用密码"
+                    } else if cfg.client_id.is_empty() {
+                        "当前版本暂不支持 Google 网页登录"
+                    } else {
+                        "通过浏览器登录 Google"
+                    },
+                    13.,
+                    p.ink,
+                ))
+                .child(spacer());
+            if cfg.auth == Auth::Google {
+                line = line.child(button(
+                    "使用应用专用密码",
+                    action(Action::GooglePassword),
+                    p,
+                    cx,
+                ));
+            } else {
+                line = line.child(button(
+                    "获取应用专用密码",
+                    action(Action::AppPasswordHelp),
+                    p,
+                    cx,
+                ));
+                if !cfg.client_id.is_empty() || oauth::google_client_id().is_some() {
+                    line = line.child(button(
+                        "使用 Google 网页登录",
                         action(Action::GooglePassword),
                         p,
                         cx,
-                    )),
-            );
+                    ));
+                }
+            }
+            body = body.child(line);
         }
         match cfg.auth {
             Auth::Microsoft => {
-                body = body
-                    .child(self.field("客户端 ID", "mx_client", 36.))
-                    .child(self.field("租户", "mx_tenant", 36.))
-                    .child(text(
-                        "Microsoft OAuth 2.0 · 桌面应用回调地址使用 http://localhost",
-                        12.5,
-                        p.muted,
-                    ));
-            }
-            Auth::Google => {
                 body = body.child(text(
-                    "点击测试或连接后，选择 Google 桌面应用 OAuth JSON。",
+                    if cfg.client_id.is_empty() {
+                        "当前版本暂不支持 Microsoft 网页登录，无法添加此邮箱。"
+                    } else {
+                        "连接时将在浏览器中打开 Microsoft 登录页。"
+                    },
                     13.,
-                    p.muted,
-                ))
+                    p.ink,
+                ));
             }
+            Auth::Google => {}
             Auth::Password => {
                 body = body.child(self.field(
                     if cfg.provider == Provider::Icloud || cfg.provider == Provider::Google {
@@ -835,7 +841,9 @@ impl Mailbox {
                 }
             }
         }
-        let hint = if !known && !f.manual && !f.address.contains('@') {
+        let hint = if cfg.provider == Provider::Google && cfg.auth == Auth::Password {
+            "使用 Google 生成的 16 位应用专用密码，请勿输入 Google 登录密码。"
+        } else if !known && !f.manual && !f.address.contains('@') {
             "输入邮箱地址即可在本机识别服务商。企业邮箱可手动选择。"
         } else {
             cfg.provider.hint()
@@ -871,20 +879,21 @@ impl Mailbox {
             .child(icon("local", 17., p.muted))
             .child(text("凭据仅保存到本机钥匙串", 12., p.muted))
             .child(spacer());
-        if self.server.pending.is_none() {
-            buttons = buttons
-                .child(button("测试连接", action(Action::Submit(false)), p, cx))
-                .child(primary(
-                    if self.server.editing {
-                        "验证并保存"
-                    } else {
-                        "连接邮箱"
-                    },
-                    action(Action::Submit(true)),
-                    cx,
-                ));
-        } else {
+        let cfg = &self.server.cfg;
+        if self.server.pending.is_some() {
             buttons = buttons.child(button("关闭面板", Act::Close, p, cx));
+        } else if cfg.auth == Auth::Password || !cfg.client_id.is_empty() {
+            buttons = buttons.child(primary(
+                if self.server.editing {
+                    "保存更改"
+                } else {
+                    "连接邮箱"
+                },
+                action(Action::Submit),
+                cx,
+            ));
+        } else {
+            buttons = buttons.child(button("返回", Act::Close, p, cx));
         }
         footer.child(buttons)
     }

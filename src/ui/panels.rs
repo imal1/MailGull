@@ -110,7 +110,13 @@ impl Mailbox {
                     ))
                     .child(spacer())
                     .child(button("切换账号", Act::Toggle(Popup::Accounts), p, cx))
-                    .when_some(s.mail.as_ref(), |d,cfg| d.child(badge(format!("{} + SMTP",cfg.receive.name()),p.blue,p.chip)))
+                    .when_some(s.mail.as_ref(), |d, cfg| {
+                        d.child(badge(
+                            format!("{} + SMTP", cfg.receive.name()),
+                            p.blue,
+                            p.chip,
+                        ))
+                    })
                     .when(self.remote(), |d| {
                         d.child(
                             button("断开连接", Act::Toggle(Popup::Disconnect), p, cx)
@@ -118,18 +124,52 @@ impl Mailbox {
                         )
                     }),
             )
-            .when_some(s.mail.as_ref(), |d, cfg| d
-                .child(row().flex_wrap().gap(px(5.))
-                    .child(text(format!("{} · {}　{}", cfg.provider.name(),cfg.incoming.host,cfg.outgoing.host),12.5,p.muted).truncate())
-                    .child(spacer())
-                    .child(button("服务器设置", Act::Server(account::Action::Edit), p, cx).bg(rgb(p.chip)))
-                    .child(button("测试连接", Act::Server(account::Action::TestSaved), p, cx))))
+            .when_some(s.mail.as_ref(), |d, cfg| {
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(5.))
+                        .child(
+                            text(
+                                format!(
+                                    "{} · {}　{}",
+                                    cfg.provider.name(),
+                                    cfg.incoming.host,
+                                    cfg.outgoing.host
+                                ),
+                                12.5,
+                                p.muted,
+                            )
+                            .truncate(),
+                        )
+                        .child(spacer())
+                        .child(
+                            button("服务器设置", Act::Server(account::Action::Edit), p, cx)
+                                .bg(rgb(p.chip)),
+                        ),
+                )
+            })
             .child(text(
-                if s.mail.is_some(){ "草稿、自定义标签和过滤器保存在本机。更改服务器或登录凭据时需要重新验证。" } else { "本机存储邮件、搜索索引和排队任务。连接 Gmail API 时请选择 Google 桌面 OAuth 客户端 JSON。" },
-                12.5,p.muted))
-            .child(row().flex_wrap().gap(px(6.))
-                .child(button("添加普通邮箱", Act::Server(account::Action::New), p, cx).bg(rgb(p.chip)))
-                .child(button("连接 Gmail", Act::Login, p, cx)))
+                if s.mail.is_some() {
+                    "草稿、自定义标签和过滤器保存在本机。更改服务器或登录凭据时需要重新验证。"
+                } else {
+                    "邮件、搜索索引和排队任务保存在本机。"
+                },
+                12.5,
+                p.muted,
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button("添加邮箱", Act::Server(account::Action::New), p, cx)
+                            .bg(rgb(p.chip)),
+                    )
+                    .when(oauth::google_client_id().is_some(), |d| {
+                        d.child(button("使用 Google 登录", Act::Login, p, cx))
+                    }),
+            )
             .child(
                 row()
                     .flex_wrap()
@@ -194,7 +234,7 @@ impl Mailbox {
                 row()
                     .flex_wrap()
                     .gap(px(7.))
-                    .child(button("测试连接并列出模型", Act::Models, p, cx).bg(rgb(p.chip)))
+                    .child(button("获取模型列表", Act::Models, p, cx).bg(rgb(p.chip)))
                     .child(text("只读取模型列表，不包含邮件。", 12., p.muted)),
             );
         if !self.models.is_empty() {
@@ -394,21 +434,7 @@ impl Mailbox {
                         !s.disable_auto_update,
                         cx,
                     )),
-            )
-            .child(self.field("GitHub 令牌", "github_token", 38.))
-            .child(text(
-                "仅私有仓库需要（需 Releases 只读权限），令牌仅保存在本机钥匙串。",
-                12.,
-                p.muted,
-            ))
-            .when(self.update.token_saved, |d| {
-                d.child(
-                    row().justify_end().child(
-                        button("清除已保存的令牌", Act::ForgetGithubToken, p, cx)
-                            .text_color(rgb(p.bad)),
-                    ),
-                )
-            });
+            );
         main = main
             .child(account)
             .child(general)

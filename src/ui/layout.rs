@@ -796,12 +796,10 @@ impl Mailbox {
                 row()
                     .gap(px(12.))
                     .mt(px(8.))
-                    .child(primary(
-                        "添加普通邮箱",
-                        Act::Server(account::Action::New),
-                        cx,
-                    ))
-                    .child(button("连接 Gmail", Act::Login, p, cx).bg(rgb(p.chip)))
+                    .child(primary("添加邮箱", Act::Server(account::Action::New), cx))
+                    .when(oauth::google_client_id().is_some(), |d| {
+                        d.child(button("使用 Google 登录", Act::Login, p, cx).bg(rgb(p.chip)))
+                    })
                     .child(
                         button("导入本地邮件", Act::Import, p, cx)
                             .border_1()
@@ -809,7 +807,7 @@ impl Mailbox {
                     ),
             )
             .child(text(
-                "支持 IMAP、POP3、SMTP 和 Gmail API，凭据保存在本机钥匙串。",
+                "支持 IMAP、POP3 和 SMTP，凭据保存在本机钥匙串。",
                 12.,
                 p.faint,
             ))

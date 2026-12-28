@@ -8,14 +8,13 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
 pub enum Credential {
     Password { incoming: String, outgoing: String },
     Microsoft,
-    Google(PathBuf),
+    Google,
 }
 #[derive(Serialize, Deserialize)]
 enum Protected {
@@ -63,7 +62,9 @@ fn token_request(cfg: &Config, secret: &str, extra: &[(&str, &str)]) -> Result<o
         fields.push(("scope", scopes(cfg)));
         Some(cfg.tenant.as_str())
     } else {
-        fields.push(("client_secret", secret));
+        if !secret.is_empty() {
+            fields.push(("client_secret", secret));
+        }
         None
     };
     fields.extend_from_slice(extra);
@@ -141,22 +142,11 @@ pub(super) fn check_binding(db: &Store, address: &str, cfg: &Config) -> Result<O
 /// the Keychain or the send queue, and never issues an SMTP MAIL command.
 pub fn connect(address: &str, mut cfg: Config, credential: Credential, save: bool) -> Result<()> {
     let address = address.trim().to_lowercase();
-    let secret = match &credential {
-        Credential::Google(file) => {
-            ensure!(cfg.auth == Auth::Google, "请先选择 Google 授权");
-            let client = oauth::desktop(file)?;
-            cfg.client_id = client.client_id;
-            client.client_secret
-        }
-        Credential::Microsoft => {
-            ensure!(cfg.auth == Auth::Microsoft, "请先选择 Microsoft 授权");
-            String::new()
-        }
-        Credential::Password { .. } => {
-            ensure!(cfg.auth == Auth::Password, "该服务需要 OAuth 授权");
-            String::new()
-        }
-    };
+    match credential {
+        Credential::Google => ensure!(cfg.auth == Auth::Google, "请先选择 Google 授权"),
+        Credential::Microsoft => ensure!(cfg.auth == Auth::Microsoft, "请先选择 Microsoft 授权"),
+        Credential::Password { .. } => ensure!(cfg.auth == Auth::Password, "该服务需要 OAuth 授权"),
+    }
     cfg.normalize(&address)?;
     let path = account_path(&address);
     if save && path.exists() {
@@ -182,7 +172,7 @@ pub fn connect(address: &str, mut cfg: Config, credential: Credential, save: boo
             let grant = oauth::request_code(&cfg.client_id, scopes(&cfg), tenant, &address)?;
             let tokens = token_request(
                 &cfg,
-                &secret,
+                "",
                 &[
                     ("code", &grant.code),
                     ("code_verifier", &grant.verifier),
@@ -200,7 +190,7 @@ pub fn connect(address: &str, mut cfg: Config, credential: Credential, save: boo
                 String::new(),
                 Protected::Oauth {
                     refresh: tokens.refresh_token,
-                    client_secret: secret,
+                    client_secret: String::new(),
                 },
                 Some(live),
             )
@@ -258,6 +248,7 @@ pub fn disconnect(s: &Settings) -> Result<()> {
     live.remove(&key);
     Ok(())
 }
+#[cfg(any(test, feature = "ui-tests"))]
 pub fn test_saved(s: &Settings) -> Result<()> {
     load(&s.account, s.mail.as_ref().context("没有已保存的服务器")?)?.check()
 }

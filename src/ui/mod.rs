@@ -176,7 +176,6 @@ enum Act {
     CheckUpdate,
     InstallUpdate,
     OpenRelease,
-    ForgetGithubToken,
 }
 #[derive(Default)]
 struct UpdateState {
@@ -188,7 +187,6 @@ struct UpdateState {
     latest: String,
     note: String,
     error: bool,
-    token_saved: bool,
 }
 #[derive(Default)]
 struct Answer {
@@ -296,7 +294,7 @@ pub struct Mailbox {
     update: UpdateState,
 }
 const FILTERS: [&str; 5] = ["primary", "social", "promotions", "updates", "forums"];
-const EDITORS: [(&str, &str); 29] = [
+const EDITORS: [(&str, &str); 28] = [
     ("q", "搜索邮件"),
     ("to", "姓名或邮箱"),
     ("cc", "抄送"),
@@ -319,7 +317,6 @@ const EDITORS: [(&str, &str); 29] = [
     ("endpoint", "http://127.0.0.1:3425/v1"),
     ("model", "本机模型名称"),
     ("key", "留空以保留已存密钥"),
-    ("github_token", "私有仓库可选，留空按公开仓库检查"),
     ("translation", "简体中文"),
     ("vac_start", "留空即刻生效，YYYY-MM-DD HH:MM"),
     ("vac_end", "留空不设结束时间，YYYY-MM-DD HH:MM"),
@@ -481,10 +478,7 @@ impl Mailbox {
             include_attachment: false,
             include_hidden: false,
             smaller: false,
-            update: UpdateState {
-                token_saved: auto_update && update::has_token(),
-                ..UpdateState::default()
-            },
+            update: UpdateState::default(),
             settings,
         };
         for (key, label) in EDITORS {
@@ -554,10 +548,7 @@ impl Mailbox {
             let mut e = Editor::new(
                 label,
                 matches!(key, "body" | "signature" | "vacation"),
-                matches!(
-                    key,
-                    "key" | "github_token" | "mx_password" | "mx_smtp_password"
-                ),
+                matches!(key, "key" | "mx_password" | "mx_smtp_password"),
                 cx,
             );
             e.dark = self.settings.dark;
@@ -644,7 +635,6 @@ impl Mailbox {
             self.set(name, val, cx);
         }
         self.set("key", "", cx);
-        self.set("github_token", "", cx);
         for e in self.editors.values() {
             e.update(cx, |e, cx| {
                 e.dark = s.dark;

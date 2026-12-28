@@ -403,7 +403,7 @@ fn focus_changes_hide_search_hints_and_server_setup_ignores_menu_actions() -> Re
             a.perform(Act::Server(account::Action::Edit), w, cx);
             assert!(a.server.editing);
             a.directory.active = LOCAL.into();
-            a.perform(Act::Server(account::Action::Submit(true)), w, cx);
+            a.perform(Act::Server(account::Action::Submit), w, cx);
             assert!(
                 a.server
                     .result
@@ -507,7 +507,7 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
     wait(&mut context, |a| a.update.error && !a.update.checking)?;
     view.update(&mut context, |a, w, cx| {
         assert!(a.banner.is_none());
-        a.perform(Act::Login, w, cx);
+        a.perform(Act::Import, w, cx);
         assert!(a.file_panel_open);
         a.perform(Act::Import, w, cx);
     })?;
@@ -517,41 +517,32 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
         a.perform(Act::Server(account::Action::New), w, cx);
         a.set("mx_email", "user@gmail.com", cx);
         a.edited("mx_email", cx);
-        a.perform(Act::Server(account::Action::Confirm), w, cx);
-        a.perform(Act::Server(account::Action::Submit(true)), w, cx);
-        assert!(a.file_panel_open);
-    })?;
-    wait(&mut context, |a| !a.file_panel_open)?;
-    view.update(&mut context, |a, _, cx| {
-        assert!(a.server.pending.is_none() && a.server.result.is_none());
+        assert!(!a.editors.contains_key("mx_client") && !a.editors.contains_key("mx_tenant"));
         assert!(a.read_server(cx).auth == mail::Auth::Google);
-    })?;
-    let invalid = root.join("invalid.json");
-    fs::write(&invalid, b"{}")?;
-    fs::write(
-        root.join("qa-selection.json"),
-        serde_json::to_vec(&[invalid])?,
-    )?;
-    view.update(&mut context, |a, w, cx| {
-        a.perform(Act::Server(account::Action::Submit(true)), w, cx)
-    })?;
-    wait(&mut context, |a| {
-        !a.file_panel_open && a.server.pending.is_none()
-    })?;
-    view.update(&mut context, |a, w, cx| {
-        assert!(
-            a.server
-                .result
-                .as_ref()
-                .is_some_and(|(bad, msg)| *bad && msg.contains("installed"))
+        assert_eq!(
+            a.read_server(cx).client_id,
+            oauth::google_client_id().unwrap_or_default()
         );
+        if oauth::google_client_id().is_none() {
+            a.perform(Act::Server(account::Action::Submit), w, cx);
+            assert!(
+                a.server
+                    .result
+                    .as_ref()
+                    .is_some_and(|(bad, msg)| *bad && msg.contains("网页登录"))
+            );
+            assert!(a.server.pending.is_none() && !a.file_panel_open);
+        }
         a.perform(Act::Close, w, cx);
-        a.perform(Act::Login, w, cx);
-    })?;
-    wait(&mut context, |a| {
-        a.banner
-            .as_ref()
-            .is_some_and(|b| b.bad && b.message.contains("installed"))
+        if oauth::google_client_id().is_none() {
+            a.perform(Act::Login, w, cx);
+            assert!(
+                a.banner
+                    .as_ref()
+                    .is_some_and(|b| b.bad && b.message.contains("网页登录"))
+            );
+        }
+        assert!(!a.file_panel_open);
     })?;
     view.update(&mut context, |a, _, _| {
         assert_eq!(a.directory.accounts, [LOCAL])

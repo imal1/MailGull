@@ -275,7 +275,7 @@ mod native {
                 Provider::Google => {
                     assert_eq!(url, "https://oauth2.googleapis.com/token");
                     assert_eq!(args["client_id"], GOOGLE_ID);
-                    assert_eq!(args["client_secret"], PRIVATE);
+                    assert!(!args.contains_key("client_secret"));
                 }
                 v => {
                     let t = if v == Provider::Outlook {
@@ -331,18 +331,13 @@ fn exercise(provider: Provider, kind: Receive) -> Result<()> {
     let dir = std::env::temp_dir().join(format!("mailgull-oauth-{}", model::unique()));
     mailgull::store::private_dir(&dir)?;
     let address = format!("{}@example.test", model::unique());
-    let file = dir.join("mock.json");
     let mut cfg = provider.config(&address, kind);
-    if provider == Provider::Google {
-        std::fs::write(
-            &file,
-            serde_json::to_vec(
-                &serde_json::json!({"installed":{"client_id":GOOGLE_ID,"client_secret":PRIVATE}}),
-            )?,
-        )?;
+    cfg.client_id = if provider == Provider::Google {
+        GOOGLE_ID
     } else {
-        cfg.client_id = MS_ID.into();
+        MS_ID
     }
+    .into();
     session(|s| {
         *s = Session {
             provider: Some(provider),
@@ -355,7 +350,7 @@ fn exercise(provider: Provider, kind: Receive) -> Result<()> {
     let dbpath = store::account_path(&address);
     let connect = |save| {
         let credential = if provider == Provider::Google {
-            credentials::Credential::Google(file.clone())
+            credentials::Credential::Google
         } else {
             credentials::Credential::Microsoft
         };
@@ -431,20 +426,17 @@ fn gmail_callback_binding_rotation_and_safe_retry_policy() -> Result<()> {
             ..Default::default()
         }
     });
-    let config = dir.join("client.json");
-    std::fs::write(&config, [b' '; 65536])?;
-    assert!(oauth::authorize(&config).is_err());
-    std::fs::write(&config, br#"{"installed":{"client_id":"example.test"}}"#)?;
-    assert!(oauth::authorize(&config).is_err());
+    for invalid in [
+        "",
+        "example.test",
+        ".apps.googleusercontent.com",
+        "bad/id.apps.googleusercontent.com",
+    ] {
+        assert!(oauth::authorize(invalid).is_err());
+    }
     assert!(oauth::exchange(Some("bad/tenant"), String::new()).is_err());
-    std::fs::write(
-        &config,
-        serde_json::to_vec(
-            &serde_json::json!({"installed":{"client_id":GOOGLE_ID,"client_secret":PRIVATE}}),
-        )?,
-    )?;
     let authorize = || {
-        let result = oauth::authorize(&config);
+        let result = oauth::authorize(GOOGLE_ID);
         session(|s| s.callback.take().unwrap().join().unwrap());
         result
     };

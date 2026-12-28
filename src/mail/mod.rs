@@ -9,7 +9,9 @@ mod queue;
 mod smtp;
 mod sync;
 mod wire;
-pub use credentials::{Credential, connect, disconnect, test_saved};
+#[cfg(any(test, feature = "ui-tests"))]
+pub use credentials::test_saved;
+pub use credentials::{Credential, connect, disconnect};
 pub use folders::{destinations, keep_local, move_to};
 pub use profiles::{Auth, Config, Endpoint, Provider, Receive, Tls};
 pub use queue::{Delivery, check_uncertain};
@@ -18,6 +20,10 @@ pub use sync::{Stats, sync};
 use anyhow::{Result, ensure};
 use std::sync::Arc;
 use wire::Login;
+
+pub fn microsoft_client_id() -> Option<&'static str> {
+    option_env!("MAILGULL_MICROSOFT_CLIENT_ID").filter(|id| profiles::is_guid(id))
+}
 
 pub(crate) fn tenant_valid(t: &str) -> bool {
     matches!(t, "common" | "organizations" | "consumers") || profiles::is_guid(t)

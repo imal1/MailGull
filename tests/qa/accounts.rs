@@ -79,7 +79,7 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     })??;
     edit(window, "mx_password", "fixture-not-real", cx)?;
     edit(window, "mx_smtp_password", "fixture-not-real", cx)?;
-    choose(window, Action::Submit(false), cx)?;
+    choose(window, Action::Probe, cx)?;
     ensure!(window.update(cx, |app, _, _| {
         app.server
             .result
@@ -96,17 +96,21 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     choose(window, Action::Provider(None), cx)?;
     choose(window, Action::Protocol(Receive::Imap), cx)?;
     edit(window, "mx_email", "user@outlook.com", cx)?;
-    edit(window, "mx_client", "invalid", cx)?;
-    choose(window, Action::Submit(false), cx)?;
+    ensure!(
+        window.update(cx, |app, _, _| !app.editors.contains_key("mx_client")
+            && !app.editors.contains_key("mx_tenant"))?
+    );
+    choose(window, Action::Probe, cx)?;
     ensure!(window.update(cx, |app, _, cx| {
         app.read_server(cx).auth == Auth::Microsoft
-            && app
-                .server
-                .result
-                .as_ref()
-                .is_some_and(|(bad, why)| *bad && why.contains("客户端 ID"))
+            && app.server.result.as_ref().is_some_and(|(bad, why)| {
+                *bad && why.contains(if mail::microsoft_client_id().is_some() {
+                    "回环"
+                } else {
+                    "网页登录"
+                })
+            })
     })?);
-    edit(window, "mx_client", "", cx)?;
     render(window, Some("mail-outlook"), cx)?;
     edit(window, "mx_email", "user@icloud.com", cx)?;
     choose(window, Action::Protocol(Receive::Pop3), cx)?;
@@ -169,6 +173,9 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
         }
         choose(window, Action::Confirm, cx)?;
         workflows::press(window, "enter", cx)?;
+        ensure!(window.update(cx, |a, _, _| a.server.pending.is_none()
+            && a.server.result.is_none())?);
+        choose(window, Action::Probe, cx)?;
         wait_for(window, cx, "probe result", |app| {
             app.server.pending.is_none()
         })
@@ -183,7 +190,7 @@ pub(super) async fn lifecycle(window: Handle, cx: &mut AsyncApp) -> Result<usize
             );
             Ok::<_, anyhow::Error>(())
         })??;
-        choose(window, Action::Submit(true), cx)?;
+        workflows::press(window, "cmd-enter", cx)?;
         workflows::draw(window, cx)?;
         wait_for(window, cx, "connect and select", |app| {
             app.account() == address || app.server.result.is_some()
@@ -475,7 +482,7 @@ fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     use workflows::{draw, press};
     choose(window, Action::New, cx)?;
     choose(window, Action::Provider(Some(Provider::Custom)), cx)?;
-    press(window, "enter", cx)?;
+    press(window, "cmd-enter", cx)?;
     ensure!(window.update(cx, |a, _, _| {
         a.server
             .result
@@ -496,7 +503,7 @@ fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     choose(window, Action::Separate, cx)?;
     edit(window, "mx_password", "fixture-entry", cx)?;
     choose(window, Action::Confirm, cx)?;
-    choose(window, Action::Submit(false), cx)?;
+    choose(window, Action::Probe, cx)?;
     window.update(cx, |a, _, cx| {
         let cfg = a.read_server(cx);
         ensure!(cfg.incoming.host == "in.example.test" && cfg.outgoing.host == "out.example.test");
@@ -519,8 +526,21 @@ fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     draw(window, cx)?;
     choose(window, Action::GooglePassword, cx)?;
     draw(window, cx)?;
-    choose(window, Action::GooglePassword, cx)?;
-    choose(window, Action::Submit(true), cx)?;
+    edit(window, "mx_password", "invalid", cx)?;
+    choose(window, Action::Submit, cx)?;
+    ensure!(window.update(cx, |a, _, _| {
+        a.server
+            .result
+            .as_ref()
+            .is_some_and(|(bad, msg)| *bad && msg.contains("16 位"))
+    })?);
+    choose(window, Action::AppPasswordHelp, cx)?;
+    ensure!(
+        std::fs::read_to_string(mailgull::store::base().join("qa-url"))?
+            == "https://myaccount.google.com/apppasswords"
+    );
+    edit(window, "mx_password", "aaaa bbbb cccc dddd", cx)?;
+    choose(window, Action::Submit, cx)?;
     ensure!(window.update(cx, |a, _, _| {
         a.server.pending.is_none()
             && a.server
@@ -529,19 +549,16 @@ fn validation(window: Handle, cx: &mut AsyncApp) -> Result<()> {
                 .is_some_and(|(bad, msg)| *bad && msg.contains("回环"))
     })?);
     choose(window, Action::Provider(Some(Provider::Outlook)), cx)?;
-    edit(
-        window,
-        "mx_client",
-        "12345678-2222-3333-4444-555555555555",
-        cx,
-    )?;
     press(window, "shift-tab", cx)?;
-    choose(window, Action::Submit(false), cx)?;
+    choose(window, Action::Probe, cx)?;
     ensure!(window.update(cx, |a, _, _| {
-        a.server
-            .result
-            .as_ref()
-            .is_some_and(|(bad, msg)| *bad && msg.contains("回环"))
+        a.server.result.as_ref().is_some_and(|(bad, msg)| {
+            *bad && msg.contains(if mail::microsoft_client_id().is_some() {
+                "回环"
+            } else {
+                "网页登录"
+            })
+        })
     })?);
     // A delayed completion from a dismissed dialog must never overwrite a newer form.
     window.update(cx, |a, w, cx| {

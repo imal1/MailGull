@@ -297,8 +297,8 @@ async fn changes(
 fn updates(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     action(window, Act::Screen(Screen::Settings), cx)?;
     reject(window, Act::InstallUpdate, "没有可安装", cx)?;
-    window.update(cx, |a, _, cx| a.set("github_token", "wrong\nvalue", cx))?;
-    reject(window, Act::CheckUpdate, "格式无效", cx)?;
+    ensure!(window.update(cx, |a, _, _| !a.editors.contains_key("github_token"))?);
+    native::put_secret("mailgull:github-token", "unused-legacy-token")?;
     let release = update::Release {
         tag: "v1.2.3".into(),
         version: "1.2.3".into(),
@@ -312,18 +312,15 @@ fn updates(window: Handle, cx: &mut AsyncApp) -> Result<()> {
         sums_url: None,
     };
     window.update(cx, |a, _, cx| {
-        a.set("github_token", "isolated-token", cx);
         a.set("key", "isolated-key", cx);
         a.set("endpoint", "http://127.0.0.1:12345/v1", cx);
         a.local_confirm = false;
         a.models = vec!["local-model".into(), "other-model".into()];
     })?;
     action(window, Act::SaveConfig, cx)?;
-    ensure!(update::has_token() && update::load_token()? == "isolated-token");
+    ensure!(native::secret("mailgull:github-token")?.as_deref() == Some("unused-legacy-token"));
     draw(window, cx)?;
-    action(window, Act::ForgetGithubToken, cx)?;
     action(window, Act::ForgetKey, cx)?;
-    ensure!(!update::has_token());
     for setting in [
         "dense",
         "split",

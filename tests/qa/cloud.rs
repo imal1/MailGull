@@ -10,11 +10,11 @@ const USER: &str = "sync@example.test";
 fn responses() -> Result<()> {
     let raw=URL_SAFE_NO_PAD.encode("From: test@example.test\r\nTo: sync@example.test\r\nSubject: Inbox via API\r\nMessage-ID: <api@example.test>\r\n\r\nMail");
     let mut routes = json!({
-        "GET api.github.com/repos/imal1/MailGull/releases/latest":{"token":"qa-token","body":{
+        "GET api.github.com/repos/imal1/MailGull/releases/latest":{"token":"","body":{
             "tag_name":"v999.0.0","html_url":"https://github.com/imal1/MailGull/releases/tag/v999.0.0",
             "assets":[{"name":"MailGull-arm64.zip","size":7,"digest":format!("sha256:{}", "0".repeat(64)),
                 "url":"https://api.github.com/repos/imal1/MailGull/releases/assets/1"}]}},
-        "GET api.github.com/repos/imal1/MailGull/releases/assets/1":{"token":"qa-token","body":{"a":1}},
+        "GET api.github.com/repos/imal1/MailGull/releases/assets/1":{"token":"","body":{"a":1}},
         "POST oauth2.googleapis.com/token":{"token":"","body":{"access_token":"qa-access","expires_in":3600}}
     });
     for (method, path, body) in [
@@ -94,37 +94,37 @@ fn responses() -> Result<()> {
 async fn update_check(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     action(window, Act::OpenRelease, cx)?;
     ensure!(fs::read_to_string(base().join("qa-url"))?.ends_with("/releases"));
-    window.update(cx, |a, _, cx| a.set("github_token", "qa-token", cx))?;
+    native::put_secret("mailgull:github-token", "unused-legacy-token")?;
     for _ in 0..2 {
         action(window, Act::CheckUpdate, cx)?;
         wait_for(window, cx, "check release", |a| !a.update.checking).await?;
-        ensure!(window.update(cx, |a, _, cx| a.update.token_saved
-            && a.get("github_token", cx).is_empty()
-            && a.update.latest == "v999.0.0")?);
+        ensure!(
+            window.update(cx, |a, _, _| !a.editors.contains_key("github_token")
+                && a.update.latest == "v999.0.0")?
+        );
     }
     action(window, Act::OpenRelease, cx)?;
     ensure!(fs::read_to_string(base().join("qa-url"))?.ends_with("/v999.0.0"));
     if update::current_app_bundle().is_ok() {
         // A mismatched digest must keep the app open and remove the entire stage.
-        for token in ["", "qa-token"] {
-            window.update(cx, |a, _, cx| a.set("github_token", token, cx))?;
+        for _ in 0..2 {
             action(window, Act::InstallUpdate, cx)?;
             wait_for(window, cx, "install rejection", |a| !a.update.installing).await?;
-            window.update(cx, |a, _, cx| {
+            window.update(cx, |a, _, _| {
                 ensure!(
                     a.update.error && a.update.note.contains("SHA-256"),
                     "{}",
                     a.update.note
                 );
                 ensure!(a.update.downloaded == 7 && a.update.total == 7);
-                ensure!(a.get("github_token", cx).is_empty());
                 ensure!(a.banner.take().is_some_and(|b| b.bad));
                 Ok::<_, anyhow::Error>(())
             })??;
             ensure!(base().join("updates").read_dir()?.next().is_none());
         }
     }
-    action(window, Act::ForgetGithubToken, cx)?;
+    ensure!(native::secret("mailgull:github-token")?.as_deref() == Some("unused-legacy-token"));
+    native::delete_secret("mailgull:github-token")?;
     reject(window, Act::Login, "不允许登录", cx)?;
     Ok(())
 }

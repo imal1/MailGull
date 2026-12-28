@@ -177,7 +177,7 @@ impl Mailbox {
                 if self.server.editing {
                     "服务器设置"
                 } else {
-                    "添加普通邮箱"
+                    "添加邮箱"
                 },
                 622.,
             ),
@@ -253,19 +253,21 @@ impl Mailbox {
                     .child(option(
                         "mail-connect",
                         "mail",
-                        "添加普通邮箱",
+                        "添加邮箱",
                         Act::Server(account::Action::New),
                         p,
                         cx,
                     ))
-                    .child(option(
-                        "connect",
-                        "plus",
-                        "连接另一个 Gmail 账号",
-                        Act::Login,
-                        p,
-                        cx,
-                    ))
+                    .when(oauth::google_client_id().is_some(), |d| {
+                        d.child(option(
+                            "connect",
+                            "plus",
+                            "使用 Google 登录",
+                            Act::Login,
+                            p,
+                            cx,
+                        ))
+                    })
                     .child(option(
                         "import",
                         "folder",

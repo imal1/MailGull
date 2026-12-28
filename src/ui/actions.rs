@@ -182,12 +182,6 @@ impl Mailbox {
             native::put_secret(&ai::key(self.account(), &endpoint), &key)?;
             prefs.model_key_saved = true;
         }
-        let gh_token = self.get("github_token", cx);
-        if !gh_token.trim().is_empty() {
-            update::save_token(&gh_token)?;
-            self.update.token_saved = true;
-            self.set("github_token", "", cx);
-        }
         prefs.model_local_confirmed = self.local_confirm;
         prefs.model = model.trim().to_owned();
         prefs.model_url = endpoint.trim().to_owned();
@@ -202,35 +196,18 @@ impl Mailbox {
         if self.update.checking || self.update.installing {
             return;
         }
-        let entered = self.get("github_token", cx);
-        let token = if !entered.trim().is_empty() {
-            if let Err(e) = update::save_token(&entered) {
-                self.update.error = true;
-                self.update.note = e.to_string();
-                if manual {
-                    self.toast(&e.to_string(), true, None, cx);
-                }
-                cx.notify();
-                return;
-            }
-            self.update.token_saved = true;
-            self.set("github_token", "", cx);
-            entered.trim().to_owned()
-        } else {
-            update::load_token().unwrap_or_default()
-        };
         self.update.checking = true;
         self.update.error = false;
         self.update.note = "正在检查 GitHub Release…".into();
         let tx = self.tx.clone();
         let account = self.account().to_owned();
         std::thread::spawn(move || {
-            let result = update::check(&token).map_err(|e| e.to_string());
+            let result = update::check().map_err(|e| e.to_string());
             runtime::report(&tx, &account, Event::UpdateChecked { manual, result });
         });
         cx.notify();
     }
-    fn start_update_install(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    fn start_update_install(&mut self) -> Result<()> {
         if self.update.installing {
             return Ok(());
         }
@@ -238,15 +215,6 @@ impl Mailbox {
             bail!("当前没有可安装的新版本");
         };
         let _ = update::current_app_bundle()?;
-        let entered = self.get("github_token", cx);
-        let token = if !entered.trim().is_empty() {
-            update::save_token(&entered)?;
-            self.update.token_saved = true;
-            self.set("github_token", "", cx);
-            entered.trim().to_owned()
-        } else {
-            update::load_token().unwrap_or_default()
-        };
         self.update.installing = true;
         self.update.downloaded = 0;
         self.update.total = release.asset_size;
@@ -258,7 +226,7 @@ impl Mailbox {
             let mut reported = 0u64;
             let progress_tx = tx.clone();
             let progress_acc = account.clone();
-            let res = update::download_and_install(&release, &token, |downloaded, total| {
+            let res = update::download_and_install(&release, |downloaded, total| {
                 if downloaded == total || downloaded.saturating_sub(reported) >= 131_072 {
                     reported = downloaded;
                     runtime::report(
@@ -774,7 +742,7 @@ impl Mailbox {
             return Ok(());
         }
         match a {
-            Act::Server(a) => self.server_action(a, w, cx)?,
+            Act::Server(a) => self.server_action(a, cx)?,
             Act::Collapse => self.collapsed = !self.collapsed,
             Act::ToggleMore => self.more = !self.more,
             Act::Nav(folder) => {
@@ -1133,19 +1101,16 @@ impl Mailbox {
             Act::Switch(address) => self.switch(address, cx)?,
             Act::Login => {
                 ensure!(self.server.pending.is_none(), "正在验证邮箱，请稍后再试");
+                #[cfg(feature = "ui-tests")]
                 ensure!(
                     !std::env::args_os().any(|arg| arg == "--ui-test"),
                     "自动化测试中不允许登录真实账号"
                 );
-                self.file_panel(w, cx, account::google_client(), |app, selection, _, _| {
-                    if let Some(path) = selection {
-                        ensure!(app.server.pending.is_none(), "正在验证邮箱，请稍后再试");
-                        app.popup = None;
-                        app.status = "等待 Google 授权…".into();
-                        app.launch(move |_| Ok(Event::Connected(oauth::authorize(&path)?)));
-                    }
-                    Ok(())
-                });
+                let client_id =
+                    oauth::google_client_id().context("当前版本暂不支持 Google 网页登录")?;
+                self.popup = None;
+                self.status = "请在浏览器中完成 Google 授权…".into();
+                self.launch(move |_| Ok(Event::Connected(oauth::authorize(client_id)?)));
             }
             Act::Disconnect => {
                 ensure!(self.server.pending.is_none(), "正在验证邮箱，请稍后再断开");
@@ -1640,7 +1605,7 @@ impl Mailbox {
                 self.toast("已移除当前模型服务的本机密钥", false, None, cx);
             }
             Act::CheckUpdate => self.start_update_check(true, cx),
-            Act::InstallUpdate => self.start_update_install(cx)?,
+            Act::InstallUpdate => self.start_update_install()?,
             Act::OpenRelease => {
                 let url = self
                     .update
@@ -1650,12 +1615,6 @@ impl Mailbox {
                         r.html_url.as_str()
                     });
                 native::open_https(url)?;
-            }
-            Act::ForgetGithubToken => {
-                update::delete_token()?;
-                self.set("github_token", "", cx);
-                self.update.token_saved = false;
-                self.toast("已移除已保存的 GitHub 令牌", false, None, cx);
             }
             Act::Models => {
                 let base = self.get("endpoint", cx);
@@ -1963,7 +1922,10 @@ impl Mailbox {
                 return;
             }
             "enter" | "return" if self.popup == Some(Popup::Server) => {
-                Act::Server(account::Action::Submit(mods.platform))
+                if !mods.platform {
+                    return;
+                }
+                Act::Server(account::Action::Submit)
             }
             "tab"
                 if !mods.shift
