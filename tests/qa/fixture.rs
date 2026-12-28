@@ -1,6 +1,8 @@
 use anyhow::Result;
 use mailgull::{cards, model::*, store::Store};
-pub fn populate(db: &Store) -> Result<()> {
+pub(super) const ACCOUNT: &str = "fixture@example.test";
+
+pub(super) fn populate(db: &Store) -> Result<()> {
     if db.get("sample")?.is_some() {
         return Ok(());
     }
@@ -130,14 +132,14 @@ pub fn populate(db: &Store) -> Result<()> {
         .format("%Y-%m-%d")
         .to_string();
     db.transaction(|db|{
-        db.save_settings(&Settings::with_account("demo@mailgull.test"))?;
+        db.save_settings(&Settings::with_account(ACCOUNT))?;
         for (i,tag) in ["工作","生活","旅行","项目 / 设计"].iter().enumerate(){
             db.conn.execute("INSERT OR IGNORE INTO label_defs VALUES(?1,?2,?3)",rusqlite::params![format!("local:{i}"),tag,["#2979d8","#41855a","#994ec9","#d27a24"][i]])?;
         }
         for i in 0..87{
             let ix=i%examples.len();
             let (sender,title,body,category,tag)=examples[ix];
-            let uid=format!("local:demo-{i}");
+            let uid=format!("local:fixture-{i}");
             let mut labels=vec!["INBOX".to_string()];
             if !category.is_empty(){labels.push(category.into());}
             if !tag.is_empty(){let n=["工作","生活","旅行","项目 / 设计"].iter().position(|t|*t==tag).unwrap();labels.push(format!("local:{n}"));}
@@ -145,11 +147,11 @@ pub fn populate(db: &Store) -> Result<()> {
             if matches!(i,0|4|7|14)||i%19==0{labels.push("STARRED".into());}
             if i%5==0{labels.push("IMPORTANT".into());}
             let subject=if i<examples.len(){title.to_string()}else{format!("{title} · {}",i/examples.len()+1)};
-            let mut m=Message{uid:uid.clone(),thread:uid,from:format!("{sender} <person{ix}@example.test>"),to:"demo@mailgull.test".into(),subject,
+            let mut m=Message{uid:uid.clone(),thread:uid,from:format!("{sender} <person{ix}@example.test>"),to:ACCOUNT.into(),subject,
                 text:format!("{body}\n\n祝好，\n{sender}"),labels,ts:base-[0,360,1140,2100,3590,4600,5160,6300,7500,8220,9190,11000,13720,18000,20000,21000,23200][ix]-86400*(i/examples.len())as i64,
                 rfc_id:format!("mail-{i}@example.test"),..Default::default()};
             if matches!(ix,0|7){
-                let data=if ix==0{"MailGull · 交互评审\n\n收件箱、阅读窗格、撰写、搜索"}else{"演示电子发票\n本月费用 ¥238.50"};
+                let data=if ix==0{"MailGull · 交互评审\n\n收件箱、阅读窗格、撰写、搜索"}else{"测试电子发票\n本月费用 ¥238.50"};
                 m.parts.push(Part{name:if ix==0{"交互说明.txt".into()}else{"电子发票.txt".into()},mime:"text/plain".into(),size:data.len(),data:data.as_bytes().to_vec(),..Part::default()});
             }
             if matches!(ix,4|14){m.headers.insert("list-unsubscribe".into(),"<mailto:unsubscribe@example.test>".into());}
@@ -167,7 +169,7 @@ pub fn populate(db: &Store) -> Result<()> {
             m.size=(m.html.len()+m.text.len()+512) as u64;
             db.upsert(&m)?;
             if i==3{
-                m.uid.push_str("-prev");m.ts-=3700;m.from="我 <demo@mailgull.test>".into();m.to="夏川 <person3@example.test>".into();
+                m.uid.push_str("-prev");m.ts-=3700;m.from="我 <fixture@example.test>".into();m.to="夏川 <person3@example.test>".into();
                 m.labels=vec!["SENT".into()];m.text="两个地方想听听你的意见，尤其是第一版和浅蓝底的区别。".into();m.html.clear();m.rfc_id="prev@example.test".into();db.upsert(&m)?;
             }
         }

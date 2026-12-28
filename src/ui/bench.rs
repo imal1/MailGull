@@ -99,17 +99,25 @@ pub(crate) fn self_check(window: Task<Result<WindowHandle<Mailbox>>>, cx: &mut A
                 line.runs.iter().flat_map(|r|r.glyphs.iter()).filter(|g|g.id.0>1).count()
             })?;
             ensure!(glyphs>0,"字体字形映射异常，无法渲染文字");
+            window.update(cx, |app, _, _| {
+                ensure!(app.db.ids("SELECT id FROM mail LIMIT 1", [])?.is_empty(), "自检邮箱非空");
+                app.db.upsert(&Message {
+                    uid: "self-check".into(), thread: "self-check".into(),
+                    subject: "MailGull 自检".into(), labels: vec!["INBOX".into()], ts: now(),
+                    ..Default::default()
+                })
+            })??;
             let mut timings=Vec::new();
-            for q in ["in:inbox","has:attachment 发票"]{
+            for q in ["in:inbox","subject:MailGull"]{
                 window.update(cx,|app,_,cx|{app.query=q.to_owned();app.set("q",q,cx);app.submit(0);})?;
                 while window.update(cx,|app,_,_|app.searching)?{cx.background_executor().timer(Duration::from_millis(5)).await;}
                 handle.update(cx,|_,w,cx|{w.draw(cx).clear(cx);})?;
                 let count=window.update(cx,|app,_,_|app.page.rows.len())?;
-                ensure!(count>0,"自检没有返回邮件");
+                ensure!(count==1,"自检搜索结果异常");
                 timings.push(serde_json::json!({"query":q,"rows":count,"elapsed_from_start":crate::elapsed_ms()}));
             }
             window.update(cx,|app,_,_|app.db.integrity())??;
-            println!("{}",serde_json::json!({"application":"MailGull","status":"passed","fonts":fonts,"glyphs":glyphs,"scope":"release executable, isolated demo database, FTS, text shaping, hidden GPUI window layout","checks":timings}));
+            println!("{}",serde_json::json!({"application":"MailGull","status":"passed","fonts":fonts,"glyphs":glyphs,"scope":"release executable, isolated search check, FTS, text shaping, hidden GPUI window layout","checks":timings}));
             Ok::<_,anyhow::Error>(())
         }.await;
         if let Err(e)=check{eprintln!("{e:#}");std::process::exit(1);}

@@ -1,4 +1,3 @@
-mod demo;
 mod editor;
 mod icons;
 mod runtime;
@@ -30,7 +29,11 @@ fn main() {
             std::process::exit(2);
         }
     }
-    let demo = qa || smoke || args.iter().any(|v| v == "--demo");
+    // Old shortcuts must never silently open a signed-in mailbox.
+    if args.iter().any(|v| v == "--demo") {
+        eprintln!("该启动参数已停用，请正常启动 MailGull");
+        std::process::exit(2);
+    }
     let perf = offscreen || args.iter().any(|v| v == "--bench-ui");
     if perf || smoke || qa {
         if perf && !offscreen {
@@ -72,7 +75,7 @@ fn main() {
             std::process::exit(1);
         }
     }
-    let startup = match ui::Startup::load(demo, perf) {
+    let startup = match ui::Startup::load(qa || smoke, perf) {
         Ok(value) => value,
         Err(e) => {
             let reason = format!("{e:#}");

@@ -10,11 +10,7 @@ MailGull 是面向 Apple Silicon 的简体中文原生邮件客户端。使用 R
 open dist/MailGull.app
 ```
 
-首次运行进入空的本地邮箱。点“导入邮件”或直接拖入 `.eml`、`.mbox` 文件即可离线阅读与检索。也可以从头像菜单打开演示邮箱。演示投递只写入本机“已发送”。以下命令会启动使用独立 Preview 目录的演示环境，禁用真实邮箱登录，不启动日常邮箱的同步或发件任务。
-
-```sh
-./dist/MailGull.app/Contents/MacOS/MailGull --demo
-```
+首次运行进入空的本地邮箱。点“导入邮件”或直接拖入 `.eml`、`.mbox` 文件即可离线阅读与检索。
 
 所有账号都可离线阅读已缓存的内容。本地邮箱可以写草稿，外发需要选择已连接的邮箱账号。点击头像可切换账号。通过系统打开 mailto 链接只会建立草稿，不接收链接携带的本地附件路径，也不会直接发送。应用不主动更改系统默认邮件程序。
 
@@ -142,7 +138,7 @@ header:X-Project:MailGull in:anywhere
 
 ```sh
 rustup component add rustfmt clippy --toolchain 1.100.0
-cargo run --locked -- --demo
+cargo run --locked
 ./scripts/package.sh
 ./scripts/archive.py
 ```

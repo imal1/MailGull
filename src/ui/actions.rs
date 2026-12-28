@@ -462,10 +462,7 @@ impl Mailbox {
     }
     fn schedule(&mut self, ts: i64, cx: &mut Context<Self>) -> Result<()> {
         ensure!(self.uploading.is_none(), "正在同步草稿，请稍候再发送");
-        ensure!(
-            self.account() != LOCAL,
-            "请先连接邮箱，或切换到独立演示邮箱"
-        );
+        ensure!(self.account() != LOCAL, "请先连接邮箱再发送");
         self.persist_draft(cx)?;
         let d = self.draft.as_ref().context("没有可发送的草稿")?;
         let id = outbox::schedule(&self.db, d, self.account(), ts)?;
@@ -477,9 +474,7 @@ impl Mailbox {
         self.submit(self.page.offset);
         self.focus("root");
         self.toast(
-            if self.account() == DEMO {
-                "演示投递已排队，仅保存在本机"
-            } else if ts > now() + self.settings.undo as i64 + 2 {
+            if ts > now() + self.settings.undo as i64 + 2 {
                 "已设定本机定时发送"
             } else {
                 "邮件等待发送"
@@ -1118,8 +1113,8 @@ impl Mailbox {
             Act::Login => {
                 ensure!(self.server.pending.is_none(), "正在验证邮箱，请稍后再试");
                 ensure!(
-                    !std::env::args_os().any(|arg| arg == "--demo"),
-                    "此窗口是独立演示环境，请正常启动 MailGull 后登录"
+                    !std::env::args_os().any(|arg| arg == "--ui-test"),
+                    "自动化测试中不允许登录真实账号"
                 );
                 let Some(path) = native::pick("选择 Google OAuth 桌面应用的客户端 JSON", true)
                     .into_iter()

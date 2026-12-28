@@ -1,7 +1,7 @@
 use crate::{
     editor::{Edited, Editor},
     icons::icon,
-    runtime::{self, DEMO, Directory, Event, Jobs, LOCAL, Searcher, Sender, Workers},
+    runtime::{self, Directory, Event, Jobs, LOCAL, Searcher, Sender, Workers},
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{prelude::*, *};
@@ -335,8 +335,8 @@ pub(crate) struct Startup {
     auto_update: bool,
 }
 impl Startup {
-    pub fn load(demo: bool, perf: bool) -> Result<Self> {
-        let mut dir = if perf || demo {
+    pub fn load(isolated: bool, perf: bool) -> Result<Self> {
+        let mut dir = if perf || isolated {
             Directory {
                 active: LOCAL.into(),
                 accounts: vec![LOCAL.into()],
@@ -344,9 +344,9 @@ impl Startup {
         } else {
             Directory::load().context("无法读取账号目录，原文件已保留")?
         };
-        if demo && !perf {
-            dir.active = DEMO.into();
-            dir.accounts.push(DEMO.into());
+        #[cfg(feature = "ui-tests")]
+        if isolated && !perf && std::env::args_os().any(|arg| arg == "--ui-test") {
+            qa::prepare(&mut dir)?;
         }
         let name = dir.active.clone();
         let db_path = if perf {
@@ -380,7 +380,7 @@ impl Startup {
             db_path,
             settings,
             perf,
-            auto_update: !demo && !perf,
+            auto_update: !isolated && !perf,
         })
     }
 }
@@ -401,6 +401,10 @@ impl Mailbox {
         let mut workers = BTreeMap::new();
         if !perf {
             for id in &dir.accounts {
+                #[cfg(feature = "ui-tests")]
+                if id == qa::ACCOUNT {
+                    continue;
+                }
                 workers.insert(id.clone(), Jobs::start(id.clone(), tx.clone()));
             }
         }
@@ -653,7 +657,11 @@ impl Mailbox {
         &self.directory.active
     }
     fn remote(&self) -> bool {
-        !matches!(self.account(), LOCAL | DEMO)
+        #[cfg(feature = "ui-tests")]
+        if self.account() == qa::ACCOUNT {
+            return false;
+        }
+        self.account() != LOCAL
     }
     fn gmail(&self) -> bool {
         self.remote() && self.settings.mail.is_none()

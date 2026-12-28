@@ -342,7 +342,6 @@ impl Mailbox {
                         text(
                             if self.status.is_empty() {
                                 match self.account() {
-                                    DEMO => "演示邮箱 · 仅本机",
                                     LOCAL => "本地邮箱",
                                     _ if self.gmail() => "正在连接 Gmail",
                                     _ if self.remote_flags() => "正在连接 IMAP",
@@ -809,7 +808,6 @@ impl Mailbox {
                             .border_color(rgb(p.border)),
                     ),
             )
-            .child(button("先体验演示邮箱", Act::Switch(DEMO.into()), p, cx))
             .child(text(
                 "支持 IMAP、POP3、SMTP 和 Gmail API，凭据保存在本机钥匙串。",
                 12.,
@@ -932,7 +930,6 @@ impl Render for Mailbox {
                     .child(text(
                         match self.account() {
                             LOCAL => "本地邮箱".into(),
-                            DEMO => "演示模式 · 不会向外投递".into(),
                             s => s.to_string(),
                         },
                         11.,

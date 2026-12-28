@@ -20,18 +20,12 @@ pub struct Store {
 const INDEX_SCHEMA:&str="CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(sender,recipients,cc,bcc,subject,body,files,tokenize='unicode61 remove_diacritics 2');
   CREATE VIRTUAL TABLE IF NOT EXISTS subject_search USING fts5(subject,tokenize='unicode61 remove_diacritics 2')";
 pub fn base() -> PathBuf {
-    let root = std::env::var_os("MAILGULL_HOME")
+    std::env::var_os("MAILGULL_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").expect("HOME"))
                 .join("Library/Application Support/MailGull")
-        });
-    // An explicit demo must never start background jobs for signed-in accounts.
-    if std::env::args_os().any(|arg| arg == "--demo") {
-        root.join("Preview")
-    } else {
-        root
-    }
+        })
 }
 pub fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;

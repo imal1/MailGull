@@ -192,7 +192,7 @@ sections = [f"""# MailGull 验收记录
 - Tokei 统计生产源码共 {langs["total"]:,} 行代码，其中 Rust {langs["code"]["Rust"]:,} 行，占 {langs["rustPercent"]:.3f}%。统计范围为 src 下的 Rust、Objective-C 和 SQL，排除单元测试、端到端测试、示例、构建脚本、依赖和生成物。
 - 已签名的 MailGull.app 按全部文件逻辑字节数求和，共 {app["bytes"]:,} 字节。上限为 10,000,000 字节。可执行文件、图标、第三方声明、Info.plist 和签名均计入。数据文件、测试数据及外部模型均未随应用分发。
 - 发行包是 {install["architecture"]} 单架构，使用{variant}及 Hardened Runtime。已用 codesign 严格核验签名、lipo 核验架构、otool 核验只链接系统库。解压后的可执行文件已检查，不包含构建机器的用户目录和项目目录绝对路径。未做 Apple 公证或其他 Mac 的 Gatekeeper 验收。
-- 归档体积为 {install["zipBytes"]:,} 字节。使用 ditto 在独立目录解包，对比所有文件的 SHA-256，复验签名，运行解压后的可执行文件，使用空数据目录建立演示库，完成两次搜索、原生隐藏窗口排版和索引一致性检查。
+- 归档体积为 {install["zipBytes"]:,} 字节。使用 ditto 在独立目录解包，对比所有文件的 SHA-256，复验签名，运行解压后的可执行文件，在隔离的空目录中验证单封邮件的索引，完成两次搜索、原生隐藏窗口排版和索引一致性检查。
 - 应用 ZIP 的 SHA-256 为 {install["sha256"]}。
 - 自有生产源码与构建配置的聚合 SHA-256 为 {system["sourceDigest"]}。计算方式见 scripts/evidence.py。
 

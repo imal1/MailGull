@@ -270,11 +270,11 @@ fn editing_auto_saved_content_does_not_allocate_unbounded_search_ids() -> Result
 }
 
 #[test]
-fn draft_attachment_snapshot_survives_edit_move_restart_undo_and_local_send() -> Result<()> {
+fn draft_attachment_snapshot_survives_edit_move_restart_undo_and_delivery() -> Result<()> {
     use mailgull::{draft_files, mime, outbox};
     use std::fs;
     let home = std::env::temp_dir().join(unique());
-    let account = "demo@mailgull.test";
+    let account = "author@example.test";
     let db_file = home.join("account-a/mail.sqlite");
     let other = Store::open(&home.join("account-b/mail.sqlite"))?;
     let original = home.join("项目草案.txt");
@@ -320,8 +320,28 @@ fn draft_attachment_snapshot_survives_edit_move_restart_undo_and_local_send() ->
         assert!(saved.exists());
         let restored = outbox::cancel(&db, pending)?;
         assert_eq!(fs::read(&restored.files[0])?, data);
-        let pending = outbox::schedule(&db, &restored, account, now() - 10)?;
-        outbox::local_send(&db, pending)?;
+        struct Receipt;
+        impl mailgull::gmail::Api for Receipt {
+            fn call(
+                &mut self,
+                method: &str,
+                path: &str,
+                body: Option<&serde_json::Value>,
+            ) -> Result<mailgull::gmail::Reply> {
+                assert_eq!((method, path), ("POST", "messages/send"));
+                assert!(body.unwrap()["raw"].is_string());
+                Ok(mailgull::gmail::Reply {
+                    code: 200,
+                    data: serde_json::json!({"id":"receipt-1"}),
+                })
+            }
+        }
+        outbox::schedule(&db, &restored, account, now() - 10)?;
+        assert_eq!(
+            outbox::process_next(&db, &mut Receipt)?.as_deref(),
+            Some("send")
+        );
+        assert!(outbox::list(&db)?.is_empty());
         assert!(!saved.exists());
         let id = db.ids("SELECT id FROM mail WHERE subject='Attachment'", [])?[0];
         assert_eq!(db.attachment(id, 0)?, data);

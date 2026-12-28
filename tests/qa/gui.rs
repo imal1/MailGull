@@ -3,6 +3,15 @@
 use super::*;
 #[path = "accounts.rs"]
 mod accounts;
+#[path = "fixture.rs"]
+mod fixture;
+pub(super) const ACCOUNT: &str = fixture::ACCOUNT;
+
+pub(super) fn prepare(dir: &mut Directory) -> Result<()> {
+    dir.active = ACCOUNT.into();
+    dir.accounts.push(ACCOUNT.into());
+    fixture::populate(&Store::open(&account_path(ACCOUNT))?)
+}
 #[path = "model.rs"]
 mod model;
 use serde_json::json;
@@ -249,8 +258,8 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     }
     window.update(cx, |app, _, _| {
         ensure!(
-            app.account() == DEMO && app.page.rows.len() == 50,
-            "demo rows {}",
+            app.account() == ACCOUNT && app.page.rows.len() == 50,
+            "fixture rows {}",
             app.page.rows.len()
         );
         Ok::<_, anyhow::Error>(())

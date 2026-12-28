@@ -135,18 +135,6 @@ pub fn check_uncertain(db: &Store, api: &mut impl Api, id: i64) -> Result<bool> 
     db.conn.execute("UPDATE work SET status='failed',error='已发送中未找到此邮件，重新投递前请人工核对' WHERE id=? AND status='verify'",[id])?;
     Ok(false)
 }
-pub fn local_send(db: &Store, id: i64) -> Result<()> {
-    let draft=db.transaction(|db|{
-        let data:String=db.conn.query_row("DELETE FROM work WHERE id=? AND kind='send' AND status='pending' AND due<=? RETURNING data",params![id,now()],|r|r.get(0))?;
-        let out:Outgoing=serde_json::from_str(&data)?;
-        let mut m=mime::parse(&URL_SAFE_NO_PAD.decode(&out.raw)?)?;
-        m.labels=vec!["SENT".into()];m.ts=now();
-        if !out.draft.thread.is_empty(){m.thread.clone_from(&out.draft.thread);}
-        db.upsert(&m)?;Ok(out.draft)
-    })?;
-    crate::draft_files::release(db, &draft);
-    Ok(())
-}
 pub fn process_next(db: &Store, api: &mut impl Api) -> Result<Option<String>> {
     let ts = now();
     // Only one writer wins the transition. A failed change to a given

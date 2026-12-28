@@ -242,15 +242,7 @@ impl Mailbox {
                             .h_full()
                             .px(px(20.))
                             .hover(|d| d.bg(rgb(0x064eab)))
-                            .child(medium(
-                                if self.account() == DEMO {
-                                    "演示发送"
-                                } else {
-                                    "发送"
-                                },
-                                14.,
-                                0xffffff,
-                            )),
+                            .child(medium("发送", 14., 0xffffff)),
                     )
                     .child(div().h(px(23.)).w(px(1.)).bg(rgba(0xffffff66)))
                     .child(
@@ -285,7 +277,6 @@ impl Mailbox {
                 text(
                     match self.account() {
                         LOCAL => "本地邮箱 · 请先连接账号",
-                        DEMO => "仅保存在本机",
                         a => a,
                     }
                     .to_owned(),

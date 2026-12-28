@@ -28,7 +28,7 @@ pub struct Directory {
     pub active: String,
     pub accounts: Vec<String>,
 }
-pub const DEMO: &str = "demo@mailgull.test";
+const RETIRED_ACCOUNT: &str = "demo@mailgull.test";
 pub const LOCAL: &str = "local";
 impl Directory {
     pub fn load() -> Result<Self> {
@@ -40,6 +40,9 @@ impl Directory {
             });
         }
         let mut d: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        // Preserve the old database on disk, but never start a network worker for it.
+        d.accounts
+            .retain(|id| !id.eq_ignore_ascii_case(RETIRED_ACCOUNT));
         if !d.accounts.iter().any(|s| s == LOCAL) {
             d.accounts.push(LOCAL.into());
         }
@@ -57,10 +60,8 @@ impl Directory {
     }
 }
 pub fn open_account(name: &str) -> Result<Store> {
+    anyhow::ensure!(!name.eq_ignore_ascii_case(RETIRED_ACCOUNT), "该账号已停用");
     let db = Store::open(&account_path(name))?;
-    if name == DEMO {
-        crate::demo::populate(&db)?;
-    }
     if db.get("settings")?.is_none() {
         db.save_settings(&Settings::with_account(name))?;
     }
@@ -251,7 +252,7 @@ impl Jobs {
         // Keep server-side IMAP mutations outside a folder snapshot. SMTP
         // delivery remains independent, even during a long initial download.
         let mailbox_gate = Arc::new(std::sync::Mutex::new(()));
-        if name != LOCAL && name != DEMO {
+        if name != LOCAL {
             let mailbox_gate = mailbox_gate.clone();
             let stop = stop.clone();
             let credentials = credentials.clone();
@@ -374,7 +375,7 @@ impl Jobs {
         thread::spawn(move || {
             let run = || -> Result<()> {
                 let db = open_account(&name)?;
-                let remote = name != LOCAL && name != DEMO;
+                let remote = name != LOCAL;
                 let mut profile = db.settings()?;
                 let mut api = Access::new(&profile);
                 outbox::reset_interrupted(&db)?;
@@ -414,15 +415,7 @@ impl Jobs {
                             );
                         }
                     }
-                    if name == DEMO {
-                        for id in db.ids(
-                            "SELECT id FROM work WHERE status='pending' AND kind='send' AND due<=?",
-                            [now()],
-                        )? {
-                            outbox::local_send(&db, id)?;
-                            report(&tx, &name, Event::Changed);
-                        }
-                    } else if remote {
+                    if remote {
                         let mut issues_resolved = false;
                         let mut delivery = mail::Delivery::default();
                         for _ in 0..10 {
@@ -601,3 +594,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/qa/runtime.rs"]
+mod isolation;

@@ -102,7 +102,6 @@ impl Mailbox {
                     .child(avatar(self.account(), 33.))
                     .child(medium(
                         match self.account() {
-                            DEMO => "演示邮箱".into(),
                             LOCAL => "本地邮箱".into(),
                             a => a.to_string(),
                         },

@@ -234,7 +234,6 @@ impl Mailbox {
                             .child(
                                 text(
                                     match id.as_str() {
-                                        DEMO => "演示邮箱".into(),
                                         LOCAL => "本地邮箱".into(),
                                         _ => id.clone(),
                                     },
@@ -275,16 +274,6 @@ impl Mailbox {
                         p,
                         cx,
                     ));
-                if !self.directory.accounts.iter().any(|id| id == DEMO) {
-                    body = body.child(option(
-                        "demo",
-                        "local",
-                        "打开独立演示邮箱",
-                        Act::Switch(DEMO.into()),
-                        p,
-                        cx,
-                    ));
-                }
                 body = body.child(option(
                     "manage",
                     "settings",

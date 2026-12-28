@@ -61,8 +61,8 @@ fn allowed(_cfg: &Config, _address: &str) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        !std::env::args_os().any(|arg| arg == "--demo" || arg == "--ui-test"),
-        "此窗口是独立演示环境，请正常启动 MailGull 后登录"
+        !std::env::args_os().any(|arg| arg == "--ui-test"),
+        "自动化测试中不允许登录真实账号"
     );
     Ok(())
 }
