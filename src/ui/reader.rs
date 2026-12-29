@@ -811,7 +811,12 @@ impl Mailbox {
         if let Some(web) = &self.web {
             web.host.layout(offset, pad, 0., self.layout.inner_radius());
         }
-        let title = r.messages.first().map_or("", |m| m.subject.as_str());
+        let clean_title = compact(r.messages.first().map_or("", |m| m.subject.as_str()), 300);
+        let title = if clean_title.is_empty() {
+            "（无主题）"
+        } else {
+            clean_title.as_str()
+        };
         let id = last.id;
         let starred = last.has(STAR);
         let head = row()
@@ -819,20 +824,11 @@ impl Mailbox {
             .flex_none()
             .mb(px(gap))
             .child(
-                medium(
-                    if title.is_empty() {
-                        "（无主题）"
-                    } else {
-                        title
-                    }
-                    .to_owned(),
-                    title_size,
-                    p.ink,
-                )
-                .text_color(tint(p.ink, 0.95))
-                .line_height(px((title_size * 1.35).round()))
-                .flex_1()
-                .min_w_0(),
+                medium(title.to_owned(), title_size, p.ink)
+                    .text_color(tint(p.ink, 0.95))
+                    .line_height(px((title_size * 1.35).round()))
+                    .flex_1()
+                    .min_w_0(),
             )
             .child(
                 click(

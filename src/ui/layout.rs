@@ -1,9 +1,9 @@
 use super::*;
 
-// Two 17pt lines and a 16pt preview, plus 16pt vertical padding,
+// Two 18pt lines and a 17pt preview, plus 16pt vertical padding,
 // two 2pt gaps and a 1pt separator.
-const SPLIT_LINE: f32 = 17.;
-const SPLIT_PREVIEW: f32 = 16.;
+const SPLIT_LINE: f32 = 18.;
+const SPLIT_PREVIEW: f32 = 17.;
 const SPLIT_ROW: f32 = 21. + 2. * SPLIT_LINE + SPLIT_PREVIEW;
 
 #[derive(Clone, Copy)]
@@ -1236,16 +1236,17 @@ impl Mailbox {
         let short = self.layout.width <= 900.;
         let gap = if short { 6. } else { 8. };
         let padding = if self.narrow { 12. } else { 16. };
-        let name = display_name(&r.sender);
+        let name = compact(display_name(&r.sender), 120);
         let sender = if name.is_empty() {
             "未知发件人"
         } else {
-            name
+            name.as_str()
         };
-        let subject = if r.subject.is_empty() {
+        let clean_subject = compact(&r.subject, 240);
+        let subject = if clean_subject.is_empty() {
             "（无主题）"
         } else {
-            &r.subject
+            clean_subject.as_str()
         };
         let make_text = |value: &str, size: f32| {
             div()
@@ -1358,14 +1359,26 @@ impl Mailbox {
                         .gap(px(6.))
                         .justify_between()
                         .h(px(SPLIT_LINE))
+                        .overflow_hidden()
                         .flex_none()
-                        .child(medium(sender.to_owned(), 13., p.ink).min_w_0().truncate())
-                        .child(text(time_label(r.ts, false), 11.5, p.faint).flex_none()),
+                        .child(
+                            medium(sender.to_owned(), 13., p.ink)
+                                .line_height(px(SPLIT_LINE))
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            text(time_label(r.ts, false), 11.5, p.faint)
+                                .line_height(px(SPLIT_LINE))
+                                .group_hover("mail-row", |d| d.invisible())
+                                .flex_none(),
+                        ),
                 )
                 .child(
                     row()
                         .gap(px(6.))
                         .h(px(SPLIT_LINE))
+                        .overflow_hidden()
                         .flex_none()
                         .when(unread, |d| {
                             d.child(
@@ -1376,14 +1389,18 @@ impl Mailbox {
                                     .bg(rgb(0x0071e3)),
                             )
                         })
-                        .child(text(subject.to_owned(), 13., p.ink).min_w_0().truncate()),
+                        .child(
+                            text(subject.to_owned(), 13., p.ink)
+                                .line_height(px(SPLIT_LINE))
+                                .min_w_0()
+                                .truncate(),
+                        ),
                 )
-                .child(preview)
+                .child(preview.h(px(SPLIT_PREVIEW)).flex_none())
                 .child(
                     star.absolute()
-                        .right(px(6.))
-                        .top(px(6.))
-                        .bg(rgb(p.field))
+                        .right(px(8.))
+                        .top(px(5.))
                         .invisible()
                         .group_hover("mail-row", |d| d.visible()),
                 );
