@@ -164,6 +164,132 @@ async fn wait_for(
     Ok(())
 }
 
+async fn list_controls(
+    window: Handle,
+    rx: &async_channel::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    click_at(window, 236., 32., cx)?;
+    ensure!(window.update(cx, |app, _, _| app.collapsed)?);
+    action(window, Act::ToggleSetting("dense"), cx)?;
+    render(window, Some("compact"), cx)?;
+    click_at(window, 93., 32., cx)?;
+    action(window, Act::ToggleSetting("dense"), cx)?;
+    render(window, None, cx)?;
+    click_at(window, 256., 127., cx)?;
+    ensure!(
+        window.update(cx, |app, _, _| app.popup == Some(Popup::Selection))?,
+        "selection menu missed"
+    );
+    render(window, Some("selection-menu"), cx)?;
+    click_at(window, 303., 254., cx)?;
+    let original = window.update(cx, |app, _, _| {
+        ensure!(
+            !app.selection.is_empty()
+                && app.popup.is_none()
+                && app
+                    .page
+                    .rows
+                    .iter()
+                    .all(|r| app.selection.contains(&r.tid) == r.has(UNREAD)),
+            "unread selection did not match this page"
+        );
+        Ok::<_, anyhow::Error>(app.selection.clone())
+    })??;
+    let handle: AnyWindowHandle = window.into();
+    render(window, None, cx)?;
+    handle.update(cx, |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(1214.), px(281.)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    })?;
+    render(window, Some("quick-actions"), cx)?;
+    click_at(window, 1214., 281., cx)?;
+    ensure!(window.update(cx, |app, _, _| app.popup
+        == Some(Popup::RowSnooze(app.page.rows[2].tid)))?);
+    action(window, Act::Close, cx)?;
+    render(window, None, cx)?;
+    for unread in [true, false] {
+        // A background search can reset the window's sampled pointer.
+        // Enter the row again before clicking the hover-only shortcut.
+        handle.update(cx, |_, w, cx| {
+            w.simulate_mouse_move(point(px(1186.), px(281.)), cx)
+        })?;
+        render(window, None, cx)?;
+        click_at(window, 1186., 281., cx)?;
+        ready(window, rx, cx).await?;
+        ensure!(
+            window.update(cx, |app, _, _| !app.reading()
+                && app.selection == original
+                && app.page.rows[2].has(UNREAD) == unread
+                && app
+                    .page
+                    .rows
+                    .iter()
+                    .filter(|r| original.contains(&r.tid))
+                    .all(|r| r.has(UNREAD)))?,
+            "row shortcut must act on its own conversation and retain other selections"
+        );
+        render(window, None, cx)?;
+    }
+    action(window, Act::SelectMatching(None), cx)
+}
+async fn narrow_rows(
+    window: Handle,
+    rx: &async_channel::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    action(window, Act::Nav("in:inbox".into()), cx)?;
+    ready(window, rx, cx).await?;
+    render(window, None, cx)?;
+    let last = window.update(cx, |app, _, _| {
+        let state = app.scroll.0.borrow();
+        let scroll = &state.base_handle;
+        for (index, y) in [132., 180., 228., 276., 324., 372., 420.]
+            .into_iter()
+            .enumerate()
+        {
+            let row = scroll
+                .bounds_for_item(index)
+                .context("missing narrow mail row")?;
+            ensure!(row.origin.y == px(y), "row {index}: {row:?} expected y={y}");
+        }
+        Ok::<_, anyhow::Error>(app.page.rows.len() - 1)
+    })??;
+    let handle = AnyWindowHandle::from(window);
+    for _ in 0..last {
+        handle.update(cx, |_, w, cx| {
+            w.dispatch_keystroke(Keystroke::parse("down").unwrap(), cx)
+        })?;
+    }
+    render(window, None, cx)?;
+    render(window, None, cx)?;
+    window.update(cx, |app, _, _| {
+        let state = app.scroll.0.borrow();
+        let scroll = &state.base_handle;
+        let row = scroll.bounds_for_item(last).context("missing final row")?;
+        ensure!(
+            app.cursor == last && app.keyboard_cursor,
+            "keyboard cursor {} vs {last}",
+            app.cursor
+        );
+        ensure!(
+            scroll.offset().y < px(0.)
+                && row.bottom() + scroll.offset().y == scroll.bounds().bottom(),
+            "last row {row:?} outside {:?} with offset {:?}",
+            scroll.bounds(),
+            scroll.offset()
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    Ok(())
+}
+
 async fn label_actions(
     window: Handle,
     rx: &async_channel::Receiver<()>,
@@ -199,6 +325,26 @@ async fn label_actions(
             .any(|r| r.tid == tid && r.labels.contains(&id)))?,
         "label not applied to selection"
     );
+    // A check mark in the label sheet is provisional until Apply is clicked.
+    for (commit, expected) in [(false, true), (true, false), (true, true)] {
+        action(window, Act::SelectMatching(None), cx)?;
+        action(window, Act::Select(tid), cx)?;
+        action(window, Act::Toggle(Popup::ApplyLabel), cx)?;
+        action(window, Act::Label(id.clone()), cx)?;
+        ensure!(window.update(cx, |app, _, _| app.popup == Some(Popup::ApplyLabel))?);
+        if commit {
+            action(window, Act::ApplyLabels, cx)?;
+            ready(window, rx, cx).await?;
+        } else {
+            action(window, Act::Close, cx)?;
+        }
+        ensure!(window.update(cx, |app, _, _| {
+            app.page
+                .rows
+                .iter()
+                .any(|r| r.tid == tid && r.labels.contains(&id) == expected)
+        })?);
+    }
     action(window, Act::EditLabel(id.clone()), cx)?;
     workflows::draw(window, cx)?;
     window.update(cx, |app, _, cx| app.set("label", "工作/归档", cx))?;
@@ -304,9 +450,10 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })??;
     render(window, Some("inbox"), cx)?;
+    list_controls(window, &rx, cx).await?;
     label_actions(window, &rx, cx).await?;
     render(window, None, cx)?;
-    click_at(window, 510., 227., cx)?;
+    click_at(window, 510., 173., cx)?;
     ensure!(
         window.update(cx, |app, _, _| app.reading())?,
         "first message did not open"
@@ -411,6 +558,21 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
             && app.include_attachment)?,
         "advanced search lost current filters"
     );
+    action(window, Act::ToggleSetting("advanced-unread"), cx)?;
+    ensure!(window.update(cx, |app, _, cx| app.get("contains", cx) == "发票 is:unread")?);
+    action(window, Act::ToggleSetting("advanced-unread"), cx)?;
+    action(window, Act::ToggleSetting("advanced-more"), cx)?;
+    action(window, Act::ToggleSetting("include-hidden"), cx)?;
+    window.update(cx, |app, _, cx| app.set("file", "invoice.pdf", cx))?;
+    ensure!(window.update(cx, |app, _, cx| app.advanced_more
+        && app.include_hidden
+        && app.get("file", cx) == "invoice.pdf")?);
+    action(window, Act::Close, cx)?;
+    action(window, Act::Toggle(Popup::Advanced), cx)?;
+    ensure!(window.update(cx, |app, _, cx| !app.advanced_more
+        && !app.include_hidden
+        && app.get("file", cx).is_empty()
+        && app.get("contains", cx) == "发票")?);
     action(window, Act::Advanced, cx)?;
     ready(window, &rx, cx).await?;
     ensure!(
@@ -423,10 +585,34 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         window.update(cx, |app, _, _| app.query == "发票")?,
         "removing chip changed terms"
     );
+    action(window, Act::RemoveChip(0), cx)?;
+    ready(window, &rx, cx).await?;
+    ensure!(window.update(cx, |app, _, _| app.query.is_empty())?);
+    action(window, Act::Toggle(Popup::Smart), cx)?;
+    render(window, None, cx)?;
+    action(
+        window,
+        Act::SmartQuery(Some("最近一周有附件的未读邮件")),
+        cx,
+    )?;
+    ready(window, &rx, cx).await?;
+    ensure!(window.update(cx, |app, _, _| {
+        app.popup.is_none()
+            && ["newer_than:7d", "has:attachment", "is:unread"]
+                .iter()
+                .all(|term| app.query.contains(term))
+    })?);
+    action(window, Act::Toggle(Popup::RuleMatch), cx)?;
+    action(window, Act::RuleFromForm, cx)?;
+    ensure!(
+        window.update(cx, |app, _, cx| app.popup == Some(Popup::Rule)
+            && app.get("rule", cx).contains("has:attachment"))?
+    );
+    action(window, Act::Close, cx)?;
     action(window, Act::Nav("in:inbox".into()), cx)?;
     ready(window, &rx, cx).await?;
     render(window, None, cx)?;
-    click_at(window, 84., 138., cx)?;
+    click_at(window, 106., 84., cx)?;
     ensure!(
         window.update(cx, |app, _, _| app.draft.is_some())?,
         "compose button missed"
@@ -468,6 +654,20 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         render(window, None, cx)?;
     }
     render(window, Some("compose"), cx)?;
+    click_at(window, 1210., 738., cx)?;
+    ensure!(window.update(cx, |app, _, _| app.popup == Some(Popup::Writing))?);
+    render(window, Some("writing-menu"), cx)?;
+    action(window, Act::Close, cx)?;
+    render(window, None, cx)?;
+    click_at(window, 1213., 433., cx)?;
+    ensure!(
+        window.update(cx, |app, _, cx| app.expanded_draft
+            && app.get("subject", cx) == "周五的评审"
+            && app.get("body", cx).contains("知夏"))?,
+        "expanding composer lost content"
+    );
+    render(window, Some("compose-large"), cx)?;
+    action(window, Act::ResizeDraft, cx)?;
     action(window, Act::SaveDraft, cx)?;
     action(window, Act::ChooseQuery("in:draft 评审".into()), cx)?;
     ready(window, &rx, cx).await?;
@@ -501,6 +701,37 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
                 .any(|draft| draft.subject == "周五的评审时间 📬")
     })
     .await?;
+    let other = window.update(cx, |app, _, _| -> Result<String> {
+        let draft = Draft {
+            subject: "草稿列表删除测试".into(),
+            ..Draft::blank()
+        };
+        app.db.save_draft(&draft)?;
+        Ok(draft.id)
+    })??;
+    action(window, Act::Screen(Screen::Drafts), cx)?;
+    action(window, Act::ConfirmDiscard(other.clone()), cx)?;
+    render(window, None, cx)?;
+    action(window, Act::Close, cx)?;
+    ensure!(
+        window.update(cx, |app, _, _| app.drafts.iter().any(|d| d.id == other))?,
+        "cancel deleted the draft"
+    );
+    action(window, Act::ConfirmDiscard(other.clone()), cx)?;
+    action(window, Act::Discard, cx)?;
+    ready(window, &rx, cx).await?;
+    ensure!(
+        window.update(cx, |app, _, cx| app.minimized
+            && app.get("subject", cx) == "周五的评审时间 📬"
+            && app.draft.as_ref().is_some_and(|d| d.id != other)
+            && app
+                .db
+                .drafts()
+                .is_ok_and(|list| !list.iter().any(|d| d.id == other)
+                    && list.iter().any(|d| d.subject == "周五的评审时间 📬")))?,
+        "discarding a different saved draft changed the minimized editor"
+    );
+    action(window, Act::Restore, cx)?;
     action(window, Act::SetSchedule(86400), cx)?;
     let id = window.update(cx, |app, _, _| app.queue[0].id)?;
     action(window, Act::UndoSend(id), cx)?;
@@ -513,6 +744,67 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     action(window, Act::Discard, cx)?;
     action(window, Act::Screen(Screen::Settings), cx)?;
     render(window, Some("settings"), cx)?;
+    // The 1280×820 floating window places the thumb centers at x=865…1041.
+    let slider_x = |level: f32| 865. + 176. * level / 100.;
+    click_at(window, slider_x(25.), 338., cx)?;
+    ensure!(
+        window.update(cx, |app, _, _| app
+            .db
+            .settings()
+            .is_ok_and(|s| s.glass == Some(25)
+                && app.settings.glass == s.glass
+                && app.glass_drag.is_none()))?,
+        "glass level was not saved on release"
+    );
+    render(window, None, cx)?;
+    handle.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx)
+    })?;
+    ensure!(
+        window.update(cx, |app, _, _| app.settings.glass == Some(26))?,
+        "mouse selection should leave the glass slider keyboard-accessible"
+    );
+    render(window, None, cx)?;
+    let target = point(px(slider_x(64.)), px(338.));
+    handle.update(cx, |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: point(px(slider_x(26.)), px(338.)),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: target,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    })?;
+    ensure!(
+        window.update(cx, |app, _, _| app.glass_drag == Some(64)
+            && app.settings.glass == Some(26))?,
+        "drag should preview the glass level without saving it"
+    );
+    handle.update(cx, |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: target,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    })?;
+    action(window, Act::Screen(Screen::Settings), cx)?;
+    ensure!(window.update(cx, |app, _, _| app.settings.glass == Some(64)
+        && app.glass_drag.is_none())?);
     action(window, Act::Screen(Screen::Subscriptions), cx)?;
     let id = window.update(cx, |app, _, _| {
         ensure!(
@@ -600,17 +892,18 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         "opening a matched conversation via keyboard"
     );
     action(window, Act::Back, cx)?;
-    action(window, Act::ChooseQuery("has:attachment".into()), cx)?;
-    ready(window, &rx, cx).await?;
     handle.update(cx, |_, w, _| w.resize(size(px(880.), px(560.))))?;
     cx.background_executor()
         .timer(Duration::from_millis(80))
         .await;
+    narrow_rows(window, &rx, cx).await?;
+    action(window, Act::ChooseQuery("has:attachment".into()), cx)?;
+    ready(window, &rx, cx).await?;
     ensure!(
         render(window, Some("narrow"), cx)?.0 == 880,
         "new window width"
     );
-    click_at(window, 411., 66., cx)?;
+    click_at(window, 411., 28., cx)?;
     render(window, None, cx)?;
     render(window, Some("narrow-suggestions"), cx)?;
     let (first_result, items) = window.update(cx, |app, w, cx| {
@@ -622,7 +915,7 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
         );
         Ok::<_, anyhow::Error>((app.hint_threads()[0].tid, app.hints_for_query().len()))
     })??;
-    click_at(window, 410., 147. + 39. * items as f32, cx)?;
+    click_at(window, 410., 97. + 30. * items as f32, cx)?;
     ready(window, &rx, cx).await?;
     ensure!(
         window.update(cx, |app, _, _| app.reader.tid == first_result)?,

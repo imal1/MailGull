@@ -1,6 +1,6 @@
 use crate::{
     editor::{Edited, Editor},
-    icons::icon,
+    icons::{filled_icon, icon},
     runtime::{self, Directory, Event, Jobs, LOCAL, Searcher, Sender, Workers},
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -50,20 +50,36 @@ enum Screen {
     Subscriptions,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Preference {
+    Appearance,
+    Accounts,
+    Compose,
+    Model,
+    Filters,
+    Updates,
+    Vacation,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Popup {
     Accounts,
     Server,
+    Smart,
+    RuleMatch,
     Advanced,
     LabelEdit,
     RemoveLabel,
     RemoveRule,
+    DiscardDraft,
     ApplyLabel,
     MoveFolder,
     KeepLocal(i64),
     More,
+    Selection,
+    Writing,
     Stars,
     Schedule,
     Snooze,
+    RowSnooze(i64),
     Rule,
     Disconnect,
     Help,
@@ -75,16 +91,22 @@ enum Act {
     Nav(String),
     Tab(usize),
     Screen(Screen),
+    Preference(Preference),
+    Glass(u8),
     Toggle(Popup),
     Close,
     Search,
     Clear,
     ChooseQuery(String),
+    SmartQuery(Option<&'static str>),
+    ApplyLabels,
     Advanced,
     RuleFromForm,
     ResetAdvanced,
     SelectPage,
+    SelectMatching(Option<(u64, bool)>),
     Chip(String),
+    RemoveChip(usize),
     Sort,
     Page(bool),
     Refresh,
@@ -96,6 +118,7 @@ enum Act {
     OpenMsg(i64),
     Back,
     Mark(String),
+    RowAction(i64, Box<Act>),
     Label(String),
     MoveTo(String),
     KeepLocal(i64),
@@ -118,6 +141,7 @@ enum Act {
     ReplyMessage(i64, bool, bool),
     Details(i64),
     OpenDraft(String),
+    ConfirmDiscard(String),
     EditGmail(i64),
     SyncDraft,
     UnlinkDraft,
@@ -136,6 +160,10 @@ enum Act {
     SetSchedule(i64),
     Snooze(i64),
     ReadHtml(i64),
+    TogglePlain(i64),
+    RemoteImages(i64, bool),
+    TrustSender(String),
+    CopyBody(i64),
     ToggleMsg(i64),
     Quote(i64),
     File(i64, usize, bool),
@@ -171,6 +199,7 @@ enum Act {
     MoreFiles,
     Copy(String),
     Minimize,
+    ResizeDraft,
     CopyAi,
     Restore,
     PreviewCard(String),
@@ -212,8 +241,19 @@ struct Reader {
     expanded: BTreeSet<i64>,
     quotes: BTreeSet<i64>,
     details: BTreeSet<i64>,
+    plain_mode: BTreeSet<i64>,
+    allow_remote: BTreeSet<i64>,
+    block_remote: BTreeSet<i64>,
     amp: markup::Amp,
     panels: BTreeSet<usize>,
+}
+struct WebThread {
+    host: native::ThreadWebView,
+    view: NativeView,
+    remote_token: String,
+    last_digest: u64,
+    gutter: f32,
+    dark: bool,
 }
 struct Banner {
     message: String,
@@ -232,7 +272,10 @@ pub struct Mailbox {
     root: FocusHandle,
     editors: BTreeMap<String, Entity<Editor>>,
     screen: Screen,
+    preference: Preference,
+    glass_drag: Option<u8>,
     popup: Option<Popup>,
+    menu_anchor: Bounds<Pixels>,
     file_panel_open: bool,
     server: account::Form,
     collapsed: bool,
@@ -245,11 +288,13 @@ pub struct Mailbox {
     label_color: String,
     apply_label: bool,
     removing_rule: String,
+    discarding_draft: String,
     folder: String,
     category: usize,
     query: String,
     sort: Sort,
     page: Page,
+    sender_hues: BTreeMap<String, usize>,
     selection: BTreeSet<i64>,
     cursor: usize,
     keyboard_cursor: bool,
@@ -262,10 +307,15 @@ pub struct Mailbox {
     generation: u64,
     finish: Option<(u64, Instant)>,
     reader: Reader,
+    web: Option<WebThread>,
+    web_db_path: PathBuf,
+    chrome: Option<(NativeView, native::WindowChrome)>,
+    layout: layout::Metrics,
     star_target: i64,
     draft: Option<Draft>,
     drafts: Vec<Draft>,
     minimized: bool,
+    expanded_draft: bool,
     queue: Vec<outbox::Pending>,
     sync_issues: Vec<outbox::Pending>,
     uploading: Option<String>,
@@ -290,31 +340,35 @@ pub struct Mailbox {
     away_form: Vacation,
     subscriptions: Vec<mailgull::store::Subscription>,
     unsubscribe: Option<mime::Unsubscribe>,
+    label_changes: Delta,
     filter_changes: Delta,
     include_attachment: bool,
     include_hidden: bool,
+    advanced_more: bool,
+    model_more: bool,
     smaller: bool,
     update: UpdateState,
 }
 const FILTERS: [&str; 5] = ["primary", "social", "promotions", "updates", "forums"];
-const EDITORS: [(&str, &str); 28] = [
+const EDITORS: [(&str, &str); 29] = [
     ("q", "搜索邮件"),
-    ("to", "姓名或邮箱"),
-    ("cc", "抄送"),
-    ("bcc", "密送"),
-    ("subject", "主题"),
-    ("body", "撰写邮件…"),
-    ("from", "发件人"),
-    ("recipient", "收件人"),
-    ("contains", "包含字词"),
-    ("exclude", "不包含"),
-    ("title", "主题"),
+    ("to", ""),
+    ("cc", ""),
+    ("bcc", ""),
+    ("subject", ""),
+    ("body", "撰写邮件"),
+    ("from", "姓名或邮箱"),
+    ("recipient", "姓名或邮箱"),
+    ("contains", "支持 OR、引号及搜索运算符"),
+    ("exclude", ""),
+    ("title", ""),
     ("after", "YYYY/MM/DD"),
     ("before", "YYYY/MM/DD"),
     ("file", "附件名称或扩展名"),
-    ("size", "例如 2M"),
-    ("label", "标签名，如 工作/设计"),
+    ("size", "如 500K、2M"),
+    ("label", "例如 工作/评审"),
     ("date", "YYYY-MM-DD HH:MM"),
+    ("ask", "例如 最近一周有附件的未读邮件"),
     ("identity", "例如 me@example.com，多个地址用逗号分隔"),
     ("signature", "写信时自动添加"),
     ("endpoint", "http://127.0.0.1:3425/v1"),
@@ -404,6 +458,20 @@ impl Mailbox {
         let (tx, rx) = async_channel::unbounded::<(String, Event)>();
         let root = cx.focus_handle();
         root.focus(window, cx);
+        let chrome = native::WindowChrome::new().and_then(|host| {
+            // The bridge creates an unattached, retained NSView on the main thread.
+            let view = unsafe { NativeView::new(host.view_ptr(), window, cx) }.ok()?;
+            // Offscreen frames use solid colors. Repaint when AppKit can
+            // composite the material again, even if no mail has changed.
+            window
+                .observe_window_visibility(|state, w, _| {
+                    if state.is_visible() {
+                        w.refresh();
+                    }
+                })
+                .detach();
+            Some((view, host))
+        });
         let mut workers = BTreeMap::new();
         #[cfg(not(feature = "ui-tests"))]
         let perf = false;
@@ -422,12 +490,15 @@ impl Mailbox {
             directory: dir,
             db,
             root,
-            searcher: Searcher::new(db_path, name, tx.clone()),
+            searcher: Searcher::new(db_path.clone(), name, tx.clone()),
             workers,
             tx,
             editors: BTreeMap::new(),
             screen: Screen::Mail,
+            preference: Preference::Appearance,
+            glass_drag: None,
             popup: None,
+            menu_anchor: Bounds::default(),
             file_panel_open: false,
             server: account::Form::default(),
             collapsed: false,
@@ -440,11 +511,13 @@ impl Mailbox {
             label_color: String::new(),
             apply_label: false,
             removing_rule: String::new(),
+            discarding_draft: String::new(),
             folder: "in:inbox".into(),
             category: 0,
             query: String::new(),
             sort: Sort::Recent,
             page: Page::default(),
+            sender_hues: BTreeMap::new(),
             selection: BTreeSet::new(),
             cursor: 0,
             keyboard_cursor: false,
@@ -457,10 +530,15 @@ impl Mailbox {
             generation: 0,
             finish: None,
             reader: Reader::default(),
+            web: None,
+            web_db_path: db_path.clone(),
+            chrome,
+            layout: layout::Metrics::for_window(window, false),
             star_target: 0,
             draft: None,
             drafts: vec![],
             minimized: false,
+            expanded_draft: false,
             queue: vec![],
             sync_issues: vec![],
             uploading: None,
@@ -485,9 +563,12 @@ impl Mailbox {
             away_form: settings.vacation.clone(),
             subscriptions: vec![],
             unsubscribe: None,
+            label_changes: Delta::default(),
             filter_changes: Delta::default(),
             include_attachment: false,
             include_hidden: false,
+            advanced_more: false,
+            model_more: false,
             smaller: false,
             update: UpdateState::default(),
             settings,
@@ -515,6 +596,21 @@ impl Mailbox {
                 eprintln!("关闭时保存草稿失败 {e}");
             }
             async {}
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            // Pre-warm the single persistent WKWebView right after the first
+            // frame so the WebContent process is already hot before the first click.
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                #[cfg(feature = "ui-tests")]
+                if app.perf.is_some() {
+                    return;
+                }
+                app.ensure_web(window, cx);
+            });
         })
         .detach();
         let view = cx.weak_entity();
@@ -837,6 +933,15 @@ impl Mailbox {
                         if page.offset > 0 && page.rows.is_empty() {
                             self.submit(page.total.saturating_sub(1) / 50 * 50);
                             return;
+                        }
+                        // Assign the design palette in first-seen order. Keep it
+                        // stable across reordering, filtering and reading a thread.
+                        for row in &page.rows {
+                            let sender = display_name(&row.sender);
+                            let next = self.sender_hues.len();
+                            if next < 2048 && !self.sender_hues.contains_key(sender) {
+                                self.sender_hues.insert(sender.to_owned(), next);
+                            }
                         }
                         self.page = page;
                         if let Some((wanted, forward)) = self.open_after.take()

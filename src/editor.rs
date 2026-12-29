@@ -30,7 +30,7 @@ pub struct Editor {
     future: Vec<Snapshot>,
 }
 impl EventEmitter<Edited> for Editor {}
-const LINE: f32 = 23.;
+const LINE: f32 = 20.;
 fn byte_position(s: &str, offset: usize) -> usize {
     let mut utf = 0;
     for (i, c) in s.char_indices() {
@@ -385,15 +385,16 @@ impl Editor {
         };
         let mut run = window.text_style().to_run(text.len());
         run.color = rgb(match (empty, self.dark) {
-            (true, true) => 0x9facbc,
-            (true, false) => 0x768397,
-            (false, true) => 0xe8edf6,
-            _ => 0x172336,
+            (true, true) => 0xb4c1d5,
+            (true, false) => 0x637188,
+            (false, true) => 0xf4f7ff,
+            _ => 0x212a3b,
         })
         .into();
         let mut runs = Vec::new();
         let selection = self.marked.clone().unwrap_or_else(|| self.range());
         if empty {
+            run.font.weight = FontWeight(350.);
             runs.push(run);
         } else {
             let ghost = self.head..self.head + self.ghost.len();
@@ -459,9 +460,10 @@ impl Editor {
         let width = self
             .multiline
             .then_some((area.size.width - px(6.)).max(px(12.)));
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let Ok(lines) = window
             .text_system()
-            .shape_text(text, px(14.), &runs, width, None)
+            .shape_text(text, font_size, &runs, width, None)
         else {
             return;
         };
@@ -517,7 +519,7 @@ impl Editor {
             if focused && (self.range().is_empty() || self.marked.is_some()) {
                 let p = self.point_for(self.head) + point(px(0.), px(2.));
                 window.paint_quad(fill(
-                    Bounds::new(p, size(px(1.6), px(19.))),
+                    Bounds::new(p, size(px(1.5), px(16.))),
                     rgb(if self.dark { 0x8ab4f8 } else { 0x1662cf }),
                 ));
             }

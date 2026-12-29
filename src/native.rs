@@ -2,14 +2,28 @@
 //! Transport and Keychain calls are synchronous and belong on worker threads.
 use anyhow::{Result, ensure};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     ffi::{CStr, CString, c_char, c_void},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
     path::{Path, PathBuf},
-    ptr,
+    ptr::{self, NonNull},
+    sync::{Condvar, Mutex, OnceLock, RwLock},
 };
 use url::Url;
 
 type Receiver = unsafe extern "C" fn(*mut c_void, *const u8, usize, i32) -> bool;
 type PanelDone = unsafe extern "C" fn(*mut c_void, *mut c_char);
+
+#[repr(C)]
+struct MgResource {
+    bytes: *mut u8,
+    len: usize,
+    mime: *mut c_char,
+}
+type MgResourceHandler =
+    unsafe extern "C" fn(*mut c_void, i64, *const c_char, bool, *mut MgResource) -> bool;
+type MgActionCallback = unsafe extern "C" fn(*mut c_void, *const c_char, i64, *const c_char);
+
 unsafe extern "C" {
     fn mg_http(
         method: *const c_char,
@@ -31,6 +45,12 @@ unsafe extern "C" {
         location: *mut *mut c_char,
         local: bool,
     ) -> i32;
+    fn mg_fetch_image(
+        url: *const c_char,
+        receive: Receiver,
+        context: *mut c_void,
+        location: *mut *mut c_char,
+    ) -> i32;
     fn mg_secret(
         account: *const c_char,
         value: *const c_char,
@@ -41,6 +61,24 @@ unsafe extern "C" {
     fn mg_save(name: *const c_char, ctx: *mut c_void, done: PanelDone);
     fn mg_open_url(url: *const c_char) -> bool;
     fn mg_html(title: *const c_char, html: *const c_char);
+    fn mg_chrome_create() -> *mut c_void;
+    fn mg_chrome_update(view: *mut c_void, frames: *const f32, radius: f32, dark: bool, level: u8);
+    fn mg_chrome_destroy(view: *mut c_void);
+    fn mg_thread_create(
+        res_fn: MgResourceHandler,
+        res_ctx: *mut c_void,
+        act_fn: MgActionCallback,
+        act_ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn mg_thread_layout(view: *mut c_void, offset: f32, pad: f32, top: f32, radius: f32);
+    fn mg_thread_update(
+        view: *mut c_void,
+        payload_json: *const c_char,
+        remote_token: *const c_char,
+        msg_ids: *const i64,
+        msg_count: usize,
+    );
+    fn mg_thread_destroy(view: *mut c_void);
     fn mg_quarantine(path: *const c_char) -> bool;
     fn mg_startup_error(s: *const c_char);
     fn mg_preview(path: *const c_char);
@@ -54,6 +92,34 @@ unsafe extern "C" {
     fn mg_trace(n: u64, start: bool);
     fn mg_fts(db: *mut rusqlite::ffi::sqlite3) -> i32;
 }
+
+/// Retained AppKit window background. Like the reader, it stays on the UI thread.
+pub struct WindowChrome(NonNull<c_void>);
+impl WindowChrome {
+    pub fn new() -> Option<Self> {
+        NonNull::new(unsafe { mg_chrome_create() }).map(Self)
+    }
+    pub fn view_ptr(&self) -> NonNull<c_void> {
+        self.0
+    }
+    pub fn update(&self, frames: [[f32; 4]; 3], radius: f32, dark: bool, level: u8) {
+        unsafe {
+            mg_chrome_update(
+                self.0.as_ptr(),
+                frames.as_ptr().cast(),
+                radius,
+                dark,
+                level.min(100),
+            )
+        }
+    }
+}
+impl Drop for WindowChrome {
+    fn drop(&mut self) {
+        unsafe { mg_chrome_destroy(self.0.as_ptr()) }
+    }
+}
+
 fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "�")).unwrap()
 }
@@ -432,6 +498,412 @@ fn fetch_github_inner<'a>(
         location,
     })
 }
+#[derive(Debug, Clone)]
+pub struct WebAction {
+    pub action: String,
+    pub msg_id: i64,
+    pub extra: String,
+}
+
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+    let bench = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+    !ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_broadcast()
+        && !ip.is_documentation()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !cgnat
+        && !bench
+        && o[0] != 0
+        && o[0] < 240
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_v4(v4);
+    }
+    let seg = ip.segments();
+    let ula = (seg[0] & 0xfe00) == 0xfc00;
+    let link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
+    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !ula && !link_local && !doc
+}
+
+pub fn validate_public_image_url(raw: &str) -> Result<Url> {
+    let u = Url::parse(raw.trim())?;
+    ensure!(
+        matches!(u.scheme(), "https" | "http")
+            && u.has_host()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.fragment().is_none()
+            && u.as_str().len() <= 4096,
+        "不允许的远程图片地址"
+    );
+    let host = u
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("远程图片缺少主机名"))?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    ensure!(
+        !host.is_empty()
+            && host != "localhost"
+            && !host.ends_with(".localhost")
+            && !host.ends_with(".local")
+            && !host.ends_with(".internal")
+            && !host.ends_with(".home.arpa"),
+        "禁止访问本机或内网图片地址"
+    );
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        ensure!(is_public_ip(ip), "禁止访问非公网 IP 图片地址");
+        return Ok(u);
+    }
+    let port = u.port_or_known_default().unwrap_or(443);
+    let mut resolved = (host.as_str(), port).to_socket_addrs()?;
+    let mut saw_any = false;
+    for addr in resolved.by_ref() {
+        saw_any = true;
+        ensure!(is_public_ip(addr.ip()), "域名解析到非公网地址");
+    }
+    ensure!(saw_any, "无法解析远程图片域名");
+    Ok(u)
+}
+
+pub fn sniff_raster_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 2 && bytes.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if bytes.len() >= 4 && bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("image/x-icon");
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(&bytes[8..12], b"avif" | b"avis" | b"mif1")
+    {
+        return Some("image/avif");
+    }
+    None
+}
+
+const IMAGE_CACHE_BYTES: usize = 32 << 20;
+const IMAGE_CACHE_ITEMS: usize = 256;
+const IMAGE_MAX_SIZE: usize = 8 << 20;
+
+#[derive(Default)]
+struct CacheInner {
+    map: HashMap<String, (Vec<u8>, &'static str)>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+    in_flight: HashSet<String>,
+}
+
+struct ImageCache {
+    state: Mutex<CacheInner>,
+    ready: Condvar,
+}
+
+impl ImageCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(CacheInner::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn get_or_fetch(&self, raw_url: &str) -> Option<(Vec<u8>, &'static str)> {
+        let mut guard = self.state.lock().ok()?;
+        loop {
+            if let Some(hit) = guard.map.get(raw_url) {
+                return Some(hit.clone());
+            }
+            if !guard.in_flight.contains(raw_url) {
+                guard.in_flight.insert(raw_url.to_owned());
+                break;
+            }
+            guard = self.ready.wait(guard).ok()?;
+        }
+        drop(guard);
+
+        let fetched = fetch_remote_image_uncached(raw_url);
+
+        if let Ok(mut guard) = self.state.lock() {
+            guard.in_flight.remove(raw_url);
+            if let Some((ref bytes, mime)) = fetched
+                && bytes.len() <= IMAGE_CACHE_BYTES / 4
+            {
+                if guard.map.contains_key(raw_url) {
+                    guard.order.retain(|k| k != raw_url);
+                } else {
+                    guard.total_bytes = guard.total_bytes.saturating_add(bytes.len());
+                }
+                guard.map.insert(raw_url.to_owned(), (bytes.clone(), mime));
+                guard.order.push_back(raw_url.to_owned());
+                while (guard.total_bytes > IMAGE_CACHE_BYTES
+                    || guard.order.len() > IMAGE_CACHE_ITEMS)
+                    && let Some(oldest) = guard.order.pop_front()
+                {
+                    if let Some((old_bytes, _)) = guard.map.remove(&oldest) {
+                        guard.total_bytes = guard.total_bytes.saturating_sub(old_bytes.len());
+                    }
+                }
+            }
+            self.ready.notify_all();
+        }
+        fetched
+    }
+}
+
+fn fetch_remote_image_uncached(raw_url: &str) -> Option<(Vec<u8>, &'static str)> {
+    let mut current = validate_public_image_url(raw_url).ok()?;
+    for _ in 0..4 {
+        let mut state = State {
+            bytes: Vec::new(),
+            received: 0,
+            stream: None,
+            failure: false,
+            cap: IMAGE_MAX_SIZE,
+        };
+        let mut loc = ptr::null_mut();
+        let status = unsafe {
+            mg_fetch_image(
+                c(current.as_str()).as_ptr(),
+                sink,
+                ptr::from_mut(&mut state).cast(),
+                &mut loc,
+            )
+        };
+        let location = unsafe { consume(loc) };
+        if state.failure {
+            return None;
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let next_raw = location?;
+            let resolved = current.join(&next_raw).ok()?;
+            current = validate_public_image_url(resolved.as_str()).ok()?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return None;
+        }
+        let mime = sniff_raster_image(&state.bytes)?;
+        return Some((state.bytes, mime));
+    }
+    None
+}
+
+fn cid_image_from_db(db_path: &Path, msg_id: i64, cid: &str) -> Option<(Vec<u8>, &'static str)> {
+    use rusqlite::{Connection, OpenFlags};
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(800));
+    let raw: String = conn
+        .query_row("SELECT data FROM content WHERE id=?", [msg_id], |r| {
+            r.get(0)
+        })
+        .ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let parts = parsed.get("parts")?.as_array()?;
+    let slot = parts.iter().position(|p| {
+        p.get("cid")
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case(cid))
+    })?;
+    let bytes: Vec<u8> = conn
+        .query_row(
+            "SELECT bytes FROM attachment WHERE mail=? AND slot=?",
+            rusqlite::params![msg_id, slot as i64],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let mime = sniff_raster_image(&bytes)?;
+    Some((bytes, mime))
+}
+
+struct ResourceContext {
+    db_path: RwLock<PathBuf>,
+    cache: ImageCache,
+}
+
+fn shared_resource_context() -> &'static ResourceContext {
+    static CTX: OnceLock<ResourceContext> = OnceLock::new();
+    CTX.get_or_init(|| ResourceContext {
+        db_path: RwLock::new(PathBuf::new()),
+        cache: ImageCache::new(),
+    })
+}
+
+unsafe extern "C" fn handle_web_resource(
+    _ctx: *mut c_void,
+    msg_id: i64,
+    key: *const c_char,
+    remote: bool,
+    out: *mut MgResource,
+) -> bool {
+    if key.is_null() || out.is_null() {
+        return false;
+    }
+    let key = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    let res = shared_resource_context();
+    let found = if remote {
+        res.cache.get_or_fetch(&key)
+    } else {
+        let path = res
+            .db_path
+            .read()
+            .ok()
+            .map(|p| p.clone())
+            .unwrap_or_default();
+        if path.as_os_str().is_empty() {
+            None
+        } else {
+            cid_image_from_db(&path, msg_id, &key)
+        }
+    };
+    let Some((bytes, mime)) = found else {
+        return false;
+    };
+    if bytes.is_empty() {
+        return false;
+    }
+    let buf = unsafe { libc::malloc(bytes.len()) }.cast::<u8>();
+    if buf.is_null() {
+        return false;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+    }
+    let mime_c = c(mime);
+    let mime_dup = unsafe { libc::strdup(mime_c.as_ptr()) };
+    if mime_dup.is_null() {
+        unsafe { libc::free(buf.cast()) };
+        return false;
+    }
+    unsafe {
+        (*out).bytes = buf;
+        (*out).len = bytes.len();
+        (*out).mime = mime_dup;
+    }
+    true
+}
+
+unsafe extern "C" fn handle_web_action(
+    ctx: *mut c_void,
+    action: *const c_char,
+    msg_id: i64,
+    extra: *const c_char,
+) {
+    if ctx.is_null() || action.is_null() {
+        return;
+    }
+    let tx = unsafe { &*ctx.cast::<async_channel::Sender<WebAction>>() };
+    let action = unsafe { CStr::from_ptr(action) }
+        .to_string_lossy()
+        .into_owned();
+    let extra = if extra.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(extra) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let _ = tx.try_send(WebAction {
+        action,
+        msg_id,
+        extra,
+    });
+}
+
+pub struct ThreadWebView {
+    view: NonNull<c_void>,
+    act_ctx: *mut async_channel::Sender<WebAction>,
+}
+
+impl ThreadWebView {
+    pub fn create(db_path: PathBuf) -> Result<(Self, async_channel::Receiver<WebAction>)> {
+        if let Ok(mut guard) = shared_resource_context().db_path.write() {
+            *guard = db_path;
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let act_ctx = Box::into_raw(Box::new(tx));
+        let raw = unsafe {
+            mg_thread_create(
+                handle_web_resource,
+                ptr::null_mut(),
+                handle_web_action,
+                act_ctx.cast(),
+            )
+        };
+        let Some(view) = NonNull::new(raw) else {
+            unsafe { drop(Box::from_raw(act_ctx)) };
+            anyhow::bail!("无法创建内嵌邮件视图");
+        };
+        Ok((Self { view, act_ctx }, rx))
+    }
+
+    pub fn view_ptr(&self) -> NonNull<c_void> {
+        self.view
+    }
+
+    pub fn set_db_path(&self, db_path: PathBuf) {
+        if let Ok(mut guard) = shared_resource_context().db_path.write() {
+            *guard = db_path;
+        }
+    }
+
+    pub fn layout(&self, offset: f32, pad: f32, top: f32, radius: f32) {
+        unsafe { mg_thread_layout(self.view.as_ptr(), offset, pad, top, radius) }
+    }
+
+    pub fn update(&self, payload_json: &str, remote_token: &str, msg_ids: &[i64]) {
+        let json_c = c(payload_json);
+        let tok_c = c(remote_token);
+        unsafe {
+            mg_thread_update(
+                self.view.as_ptr(),
+                json_c.as_ptr(),
+                tok_c.as_ptr(),
+                msg_ids.as_ptr(),
+                msg_ids.len(),
+            );
+        }
+    }
+}
+
+impl Drop for ThreadWebView {
+    fn drop(&mut self) {
+        unsafe {
+            mg_thread_destroy(self.view.as_ptr());
+            drop(Box::from_raw(self.act_ctx));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +962,46 @@ mod tests {
         ] {
             assert!(validate_local(good).is_ok());
         }
+    }
+    #[test]
+    fn remote_image_ssrf_and_magic_sniffing() {
+        for bad in [
+            "http://127.0.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://10.0.0.5/a.png",
+            "https://172.16.1.2/a.png",
+            "https://192.168.1.1/a.png",
+            "https://169.254.169.254/latest/meta-data",
+            "https://100.64.0.1/a.png",
+            "https://[fe80::1]/a.png",
+            "https://[fc00::1]/a.png",
+            "https://[::ffff:127.0.0.1]/a.png",
+            "https://localhost/a.png",
+            "https://printer.local/a.png",
+            "https://user:pass@1.1.1.1/a.png",
+            "file:///etc/passwd",
+        ] {
+            assert!(validate_public_image_url(bad).is_err(), "{bad}");
+        }
+        assert!(validate_public_image_url("https://1.1.1.1/logo.png").is_ok());
+        assert_eq!(
+            sniff_raster_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_raster_image(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(sniff_raster_image(b"GIF89a"), Some("image/gif"));
+        assert_eq!(sniff_raster_image(b"RIFF1234WEBP"), Some("image/webp"));
+        assert_eq!(sniff_raster_image(b"BM12"), Some("image/bmp"));
+        assert_eq!(sniff_raster_image(&[0, 0, 1, 0]), Some("image/x-icon"));
+        assert_eq!(
+            sniff_raster_image(b"\0\0\0\x18ftypavif"),
+            Some("image/avif")
+        );
+        assert_eq!(sniff_raster_image(b"<svg><script/></svg>"), None);
+        assert_eq!(sniff_raster_image(b"<html>bad</html>"), None);
+        assert_eq!(sniff_raster_image(b""), None);
     }
 }

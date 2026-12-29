@@ -28,6 +28,15 @@ fn clauses(input: &str) -> Result<Vec<(&str, Expr)>> {
     Ok(clauses)
 }
 
+/// Display only independently removable conditions. Keep phrases, groups and
+/// alternatives intact, including while an unfinished query is being typed.
+pub fn display_clauses(input: &str) -> Vec<&str> {
+    clauses(input).map_or_else(
+        |_| vec![input],
+        |items| items.into_iter().map(|(raw, _)| raw).collect(),
+    )
+}
+
 pub fn active_filters(input: &str) -> Vec<String> {
     clauses(input)
         .unwrap_or_default()

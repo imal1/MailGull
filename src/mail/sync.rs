@@ -374,7 +374,9 @@ fn imap_sync(
                 }
             }
         }
-        let metas = server.metadata(&selected, old_seq, &known)?;
+        let metas = server
+            .metadata(&selected, old_seq, &known)
+            .with_context(|| format!("文件夹「{}」", folder.title))?;
         for &uid in known.keys() {
             if metas.get(&uid).is_none_or(|m| m.deleted) {
                 missing.push((name.clone(), epoch, uid))

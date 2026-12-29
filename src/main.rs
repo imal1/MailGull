@@ -146,16 +146,29 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        // Start at the floating window size from the design. Bounds::centered
+        // limits it to the display's usable area on smaller screens.
+        let initial_size = if qa || perf || smoke {
+            // The existing automation and performance measurements use this viewport.
+            size(px(1280.), px(820.))
+        } else {
+            size(px(1367.), px(913.))
+        };
+        let mut bounds = Bounds::centered(None, initial_size, cx);
+        // An odd-sized work area can center the window on a half point. AppKit
+        // otherwise rounds its two edges outwards, adding a row or column.
+        bounds.origin.x = bounds.origin.x.round();
+        bounds.origin.y = bounds.origin.y.round();
         let window = cx.open_window(
             WindowOptions {
                 show: !qa && !offscreen && !smoke,
                 focus: !qa && !offscreen && !smoke,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Transparent,
                 titlebar: Some(TitlebarOptions {
                     title: Some("MailGull".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(18.), px(19.))),
+                    traffic_light_position: Some(point(px(18.), px(25.))),
                 }),
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..Default::default()

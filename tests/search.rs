@@ -513,6 +513,23 @@ fn advanced_search_round_trips_terms_and_preserves_unrepresented_logic() -> Resu
 }
 
 #[test]
+fn removable_search_chips_preserve_nested_expressions() {
+    use mailgull::query::forms::display_clauses;
+    assert_eq!(
+        display_clauses(r#"from:me AND subject:(报价 OR 报销) "hello  world" -in:trash"#),
+        [
+            "from:me",
+            "subject:(报价 OR 报销)",
+            r#""hello  world""#,
+            "-in:trash"
+        ]
+    );
+    for expr in ["from:amy OR from:bob", "{to:me is:unread}", "subject:("] {
+        assert_eq!(display_clauses(expr), [expr]);
+    }
+}
+
+#[test]
 fn toggling_chips_ignores_quoted_negated_and_alternative_terms() -> Result<()> {
     use mailgull::query::forms::{active_filters, toggle};
     let filter = "is:unread";

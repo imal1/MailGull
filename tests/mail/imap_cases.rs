@@ -870,3 +870,81 @@ fn batch_limits_deletion_during_fetch_and_removed_folders_reconcile_atomically()
     h.join().unwrap();
     Ok(())
 }
+
+#[test]
+fn metadata_handles_compact_flags_live_exists_and_search_reconciliation() -> Result<()> {
+    let (port, h) = fixture(1, |_, s| {
+        let mut p = Peer::tls(s);
+        p.login_imap(false);
+        // 1) Compact FLAGS(\Seen) without spaces + live EXISTS/EXPUNGE updates during FETCH.
+        p.select_box("INBOX", 1, 10, 0);
+        p.imap(
+            ALL,
+            "* 2 EXISTS\r\n* 1 FETCH (UID 10 FLAGS(\\Seen)RFC822.SIZE 120)\r\n* 2 FETCH (UID 11 FLAGS() RFC822.SIZE 80)",
+        );
+        p.select_box("Trash", 2, 11, 0);
+        p.imap(
+            ALL,
+            "* 1 EXPUNGE\r\n* 1 FETCH (UID 20 FLAGS (\\Flagged) RFC822.SIZE 90)",
+        );
+        // 2) Stale EXISTS count (e.g. 30-day window or concurrent arrival) verified via UID SEARCH ALL.
+        p.select_box("Window", 3, 12, 0);
+        p.imap(ALL, "* 1 FETCH (UID 30 FLAGS (\\Seen) RFC822.SIZE 50)");
+        p.imap("UID SEARCH ALL", "* SEARCH 30 31");
+        p.imap(
+            "UID FETCH 31 (UID FLAGS RFC822.SIZE)",
+            "* 2 FETCH (UID 31 FLAGS () RFC822.SIZE 60)",
+        );
+        // 3) Truly truncated response (missing UID never returned) still fails safely.
+        p.select_box("Broken", 2, 13, 0);
+        p.imap(ALL, "* 1 FETCH (UID 40 FLAGS () RFC822.SIZE 50)");
+        p.imap("UID SEARCH ALL", "* SEARCH 40 41");
+        p.imap("UID FETCH 41 (UID FLAGS RFC822.SIZE)", "");
+        p.bye();
+    });
+    let mut server = imap::Imap::login(&client(&config(Receive::Imap, port, 465)).login(false))?;
+    let empty = std::collections::BTreeMap::new();
+    let inbox = server.select("INBOX", true)?;
+    let got = server.metadata(&inbox, 0, &empty)?;
+    assert_eq!(got.len(), 2);
+    assert!(got[&10].seen && got[&10].bytes == 120 && !got[&11].seen);
+    let trash = server.select("Trash", true)?;
+    let got = server.metadata(&trash, 0, &empty)?;
+    assert_eq!(got.len(), 1);
+    assert!(got[&20].star);
+    let window = server.select("Window", true)?;
+    let got = server.metadata(&window, 0, &empty)?;
+    assert_eq!(got.len(), 2);
+    assert!(got[&30].seen && got[&31].bytes == 60);
+    let broken = server.select("Broken", true)?;
+    assert!(server.metadata(&broken, 0, &empty).is_err());
+    server.quit();
+    h.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn netease_empty_window_folder_verifies_via_uid_search_all() -> Result<()> {
+    let (port, h) = fixture(1, |_, s| {
+        let mut p = Peer::tls(s);
+        p.login_imap(false);
+        p.select_box("OldFolder", 5, 20, 0);
+        p.imap(ALL, "");
+        p.imap("UID SEARCH ALL", "* SEARCH");
+        p.select_box("BrokenNetease", 2, 21, 0);
+        p.imap(ALL, "");
+        p.imap("UID SEARCH ALL", "* SEARCH 1 2");
+        p.imap("UID FETCH 1,2 (UID FLAGS RFC822.SIZE)", "");
+        p.bye();
+    });
+    let mut server = imap::Imap::login(&client(&config(Receive::Imap, port, 465)).login(false))?;
+    server.netease = true;
+    let empty = std::collections::BTreeMap::new();
+    let old = server.select("OldFolder", true)?;
+    assert!(server.metadata(&old, 0, &empty)?.is_empty());
+    let broken = server.select("BrokenNetease", true)?;
+    assert!(server.metadata(&broken, 0, &empty).is_err());
+    server.quit();
+    h.join().unwrap();
+    Ok(())
+}

@@ -61,6 +61,7 @@ impl Mailbox {
         self.draft = Some(draft);
         self.popup = None;
         self.minimized = false;
+        self.expanded_draft = false;
         self.dirty = false;
         self.hints = false;
         Ok(())
@@ -92,16 +93,27 @@ impl Mailbox {
             );
         }
         self.db = db;
-        self.searcher = Searcher::new(account_path(&address), address, self.tx.clone());
+        let next_db_path = account_path(&address);
+        self.web_db_path = next_db_path.clone();
+        if let Some(web) = &mut self.web {
+            web.host.set_db_path(next_db_path.clone());
+            web.last_digest = 0;
+        }
+        self.searcher = Searcher::new(next_db_path, address, self.tx.clone());
         self.settings = settings;
         self.models.clear();
+        self.sender_hues.clear();
         self.unsubscribe = None;
         self.edit_label = None;
         self.removing_rule.clear();
+        self.discarding_draft.clear();
         self.apply_label = false;
         self.filter_changes = Delta::default();
+        self.label_changes = Delta::default();
+        self.model_more = false;
         self.include_attachment = false;
         self.include_hidden = false;
+        self.advanced_more = false;
         self.smaller = false;
         self.show_files = false;
         self.scroll = UniformListScrollHandle::new();
@@ -169,10 +181,7 @@ impl Mailbox {
         }
         if self.local_confirm {
             ensure!(!endpoint.trim().is_empty(), "请填写本机模型地址");
-            ensure!(
-                !model.trim().is_empty() && !model.trim().to_lowercase().starts_with("group/"),
-                "请指定单一本机模型，关闭模型网关的云端回退"
-            );
+            ensure!(!model.trim().is_empty(), "请填写模型名称");
         }
         if endpoint.trim() != prefs.model_url {
             prefs.model_key_saved = false;
@@ -481,6 +490,7 @@ impl Mailbox {
         }
         self.include_attachment = form.attachment;
         self.include_hidden = form.anywhere;
+        self.advanced_more = self.include_hidden || !self.get("file", cx).is_empty();
         self.smaller = form.smaller;
         self.focus("from");
     }
@@ -771,6 +781,8 @@ impl Mailbox {
                 self.focus("root");
                 match s {
                     Screen::Settings => {
+                        self.preference = Preference::Appearance;
+                        self.glass_drag = None;
                         self.settings = self.db.settings()?;
                         self.settings_to_fields(cx);
                     }
@@ -780,21 +792,51 @@ impl Mailbox {
                     _ => {}
                 }
             }
+            Act::Preference(page) => {
+                if self.screen != Screen::Settings {
+                    self.execute(Act::Screen(Screen::Settings), w, cx)?;
+                }
+                self.popup = None;
+                self.glass_drag = None;
+                self.preference = page;
+                self.focus("root");
+            }
+            Act::Glass(level) => {
+                self.glass_drag = None;
+                let mut next = self.settings.clone();
+                next.glass = Some(level.min(100));
+                self.settings = self.db.save_local_preferences(&next)?;
+            }
             Act::Toggle(p) => {
+                self.menu_anchor = Bounds::centered_at(w.mouse_position(), size(px(30.), px(30.)));
                 let previous = self.popup;
                 self.hints = false;
                 self.popup = if self.popup == Some(p) { None } else { Some(p) };
                 if self.popup.is_some() {
                     match p {
-                        Popup::Advanced => self.fill_search_form(&self.get("q", cx), cx),
+                        Popup::Advanced | Popup::RuleMatch => {
+                            self.fill_search_form(&self.get("q", cx), cx)
+                        }
+                        Popup::Smart => {
+                            self.set("ask", "", cx);
+                            self.focus("ask");
+                        }
+                        Popup::ApplyLabel => {
+                            self.label_changes = Delta::default();
+                            self.focus("root");
+                        }
                         Popup::LabelEdit => {
                             self.apply_label = previous == Some(Popup::ApplyLabel);
                             self.edit_label = None;
-                            self.label_color.clear();
+                            self.label_color = if self.gmail() {
+                                String::new()
+                            } else {
+                                "#2578ed".into()
+                            };
                             self.set("label", "", cx);
                             self.focus("label");
                         }
-                        Popup::Schedule | Popup::Snooze => {
+                        Popup::Schedule | Popup::Snooze | Popup::RowSnooze(_) => {
                             self.set(
                                 "date",
                                 (chrono::Local::now() + chrono::Duration::hours(1))
@@ -848,9 +890,25 @@ impl Mailbox {
                 self.hints = true;
             }
             Act::ChooseQuery(v) => self.search(v, cx)?,
+            Act::SmartQuery(example) => {
+                ensure!(self.popup == Some(Popup::Smart), "请先打开智能搜信");
+                let question = example.map_or_else(|| self.get("ask", cx), str::to_owned);
+                ensure!(!question.trim().is_empty(), "请输入搜索内容");
+                self.set("q", &question, cx);
+                self.query = question;
+                self.popup = None;
+                self.focus("root");
+                self.ask(Assist::Interpret, cx)?;
+            }
             Act::Advanced => self.search(self.query_from_form(cx), cx)?,
             Act::ResetAdvanced => self.fill_search_form("", cx),
             Act::RuleFromForm => {
+                if self.popup == Some(Popup::RuleMatch) {
+                    ensure!(
+                        !self.query_from_form(cx).trim().is_empty(),
+                        "请至少填写一个匹配条件"
+                    );
+                }
                 self.popup = Some(Popup::Rule);
                 self.filter_changes = Delta::default();
                 self.set("rule", self.query_from_form(cx), cx);
@@ -859,6 +917,23 @@ impl Mailbox {
             Act::SelectPage => {
                 self.popup = None;
                 self.selection = self.page.rows.iter().map(|m| m.tid).collect();
+            }
+            Act::SelectMatching(condition) => {
+                self.popup = None;
+                self.selection = self
+                    .page
+                    .rows
+                    .iter()
+                    .filter(|m| condition.is_some_and(|(flag, yes)| m.has(flag) == yes))
+                    .map(|m| m.tid)
+                    .collect();
+            }
+            Act::RemoveChip(index) => {
+                let mut parts = query::forms::display_clauses(&self.query);
+                if index < parts.len() {
+                    parts.remove(index);
+                    self.search(parts.join(" "), cx)?;
+                }
             }
             Act::Chip(condition) => {
                 let q = query::forms::toggle(&self.get("q", cx), &condition)?;
@@ -944,6 +1019,7 @@ impl Mailbox {
                 self.submit(self.page.offset);
             }
             Act::ShowStars(id) => {
+                self.menu_anchor = Bounds::centered_at(w.mouse_position(), size(px(30.), px(30.)));
                 self.star_target = id;
                 self.popup = Some(Popup::Stars);
             }
@@ -967,6 +1043,23 @@ impl Mailbox {
                 self.stop_ai(cx);
                 self.focus("root");
             }
+            Act::RowAction(tid, action) => {
+                ensure!(
+                    !self.reading()
+                        && self.screen == Screen::Mail
+                        && self.page.rows.iter().any(|m| m.tid == tid),
+                    "邮件列表已变化，请重新选择"
+                );
+                // Row shortcuts use the existing conversation actions. Never apply
+                // them to a different row or an unrelated multi-selection.
+                let mut previous = std::mem::replace(&mut self.selection, BTreeSet::from([tid]));
+                let result = self.execute(*action, w, cx);
+                if result.is_ok() {
+                    previous.remove(&tid);
+                }
+                self.selection = previous;
+                result?;
+            }
             Act::Mark(kind) => {
                 let (mut delta, leave) = match kind.as_str() {
                     "archive" => (Delta::new(&[], &["INBOX"]), true),
@@ -982,6 +1075,7 @@ impl Mailbox {
                     "unimportant" => (Delta::new(&[], &["IMPORTANT"]), false),
                     "mute" => (Delta::new(&["MUTED"], &["INBOX", "SNOOZED"]), true),
                     "star" => (Delta::new(&["STARRED"], &[]), false),
+                    "unstar" => (Delta::new(&[], &["STARRED"]), false),
                     _ => bail!("无法识别该操作"),
                 };
                 if matches!(kind.as_str(), "trash" | "spam" | "inbox" | "mute") {
@@ -1021,12 +1115,34 @@ impl Mailbox {
                         .summary(id, 1)
                         .is_ok_and(|s| s.labels.contains(&name))
                 });
-                let d = if all {
-                    Delta::new(&[], &[&name])
+                if self.popup == Some(Popup::ApplyLabel) {
+                    let pending = if all {
+                        &mut self.label_changes.remove
+                    } else {
+                        &mut self.label_changes.add
+                    };
+                    if pending.contains(&name) {
+                        pending.retain(|v| v != &name);
+                    } else {
+                        pending.push(name);
+                    }
                 } else {
-                    Delta::new(&[&name], &[])
-                };
-                self.apply(d, false, cx)?;
+                    let d = if all {
+                        Delta::new(&[], &[&name])
+                    } else {
+                        Delta::new(&[&name], &[])
+                    };
+                    self.apply(d, false, cx)?;
+                }
+            }
+            Act::ApplyLabels => {
+                ensure!(self.popup == Some(Popup::ApplyLabel), "请先选择标签");
+                let pending = &self.label_changes;
+                if pending.add.is_empty() && pending.remove.is_empty() {
+                    self.popup = None;
+                } else {
+                    self.apply(pending.clone(), false, cx)?;
+                }
             }
             Act::EditLabel(id) => {
                 ensure!(!id.starts_with("imap-folder:"), "请在服务器管理此文件夹");
@@ -1314,8 +1430,37 @@ impl Mailbox {
                 }
                 self.submit(self.page.offset);
             }
+            Act::ConfirmDiscard(id) => {
+                ensure!(
+                    self.drafts.iter().any(|d| d.id == id)
+                        || self.draft.as_ref().is_some_and(|d| d.id == id),
+                    "草稿不存在"
+                );
+                self.discarding_draft = id;
+                self.popup = Some(Popup::DiscardDraft);
+                self.focus("root");
+            }
             Act::Discard => {
                 ensure!(self.uploading.is_none(), "正在同步草稿，请稍候再丢弃");
+                if self.popup == Some(Popup::DiscardDraft)
+                    && self
+                        .draft
+                        .as_ref()
+                        .is_none_or(|d| d.id != self.discarding_draft)
+                {
+                    // A different draft can be minimized. Leave that editor intact.
+                    let target = self
+                        .drafts
+                        .iter()
+                        .find(|d| d.id == self.discarding_draft)
+                        .context("草稿不存在")?;
+                    self.db.discard_draft(&target.id)?;
+                    mailgull::draft_files::release(&self.db, target);
+                    self.drafts = self.db.drafts()?;
+                    self.popup = None;
+                    self.submit(self.page.offset);
+                    return Ok(());
+                }
                 if let Some(d) = self.draft.as_ref() {
                     self.db.discard_draft(&d.id)?;
                     mailgull::draft_files::release(&self.db, d);
@@ -1338,6 +1483,7 @@ impl Mailbox {
                 self.minimized = false;
                 self.focus("body");
             }
+            Act::ResizeDraft => self.expanded_draft = !self.expanded_draft,
             Act::Send(timed) => {
                 let due = if timed {
                     query::user_datetime(&self.get("date", cx))?
@@ -1484,6 +1630,41 @@ impl Mailbox {
                 }
                 native::html(&m.subject, &markup::safe_html(&m.html, &images));
             }
+            Act::TogglePlain(id) => {
+                if !self.reader.plain_mode.remove(&id) {
+                    self.reader.plain_mode.insert(id);
+                }
+            }
+            Act::RemoteImages(id, allow) => {
+                if allow {
+                    self.reader.block_remote.remove(&id);
+                    self.reader.allow_remote.insert(id);
+                } else {
+                    self.reader.allow_remote.remove(&id);
+                    self.reader.block_remote.insert(id);
+                }
+            }
+            Act::TrustSender(sender) => {
+                let addr = email(&sender).to_ascii_lowercase();
+                if !addr.is_empty()
+                    && !self
+                        .settings
+                        .trusted_senders
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(&addr))
+                {
+                    self.settings.trusted_senders.push(addr.clone());
+                    self.settings = self.db.save_local_preferences(&self.settings)?;
+                    self.toast(&format!("已信任 {addr} 的远程图片"), false, None, cx);
+                }
+            }
+            Act::CopyBody(id) => {
+                if let Some(m) = self.reader.messages.iter().find(|m| m.id == id) {
+                    let clean = markup::clean_plain(&m.text, &m.html);
+                    cx.write_to_clipboard(ClipboardItem::new_string(clean));
+                    self.toast("已复制", false, None, cx);
+                }
+            }
             Act::Details(id) => {
                 if !self.reader.details.remove(&id) {
                     self.reader.details.insert(id);
@@ -1549,6 +1730,11 @@ impl Mailbox {
                     "dense" => self.settings.compact = !self.settings.compact,
                     "split" => self.settings.split = !self.settings.split,
                     "notify" => self.settings.notifications = !self.settings.notifications,
+                    "block_remote" => {
+                        self.settings.block_remote_images = !self.settings.block_remote_images;
+                        self.reader.allow_remote.clear();
+                        self.reader.block_remote.clear();
+                    }
                     "stream" => {
                         self.settings.disable_stream = !self.settings.disable_stream;
                         return Ok(());
@@ -1558,6 +1744,19 @@ impl Mailbox {
                     }
                     "local" => {
                         self.local_confirm = !self.local_confirm;
+                        return Ok(());
+                    }
+                    "model-more" => {
+                        self.model_more = !self.model_more;
+                        return Ok(());
+                    }
+                    "advanced-more" => {
+                        self.advanced_more = !self.advanced_more;
+                        return Ok(());
+                    }
+                    "advanced-unread" => {
+                        let value = query::forms::toggle(&self.get("contains", cx), "is:unread")?;
+                        self.set("contains", value, cx);
                         return Ok(());
                     }
                     "has-file" => {
@@ -1728,7 +1927,15 @@ impl Mailbox {
                 self.away_form = self.settings.vacation.clone();
                 self.toast("自动回复设置已加入同步队列", false, None, cx);
             }
-            Act::Ask(task) => self.ask(task, cx)?,
+            Act::Ask(task) => {
+                if self.popup == Some(Popup::Writing) {
+                    self.popup = None;
+                    self.focus("body");
+                } else if self.popup == Some(Popup::More) {
+                    self.popup = None;
+                }
+                self.ask(task, cx)?;
+            }
             Act::AskMessage(task, id) => self.ask_for(task, Some(id), cx)?,
             Act::ToggleTranslation => self.ai.hidden = !self.ai.hidden,
             Act::PickReply(i) => {
@@ -1912,6 +2119,9 @@ impl Mailbox {
             return;
         }
         let action = match key {
+            "escape" if self.popup == Some(Popup::Server) && self.server.options.is_some() => {
+                Act::Server(account::Action::DismissOptions)
+            }
             "escape" if self.popup.is_none() && self.ai.action.is_some() => Act::HideAi,
             "escape" => Act::Close,
             "tab" if self.popup == Some(Popup::Server) => {
@@ -1975,6 +2185,8 @@ impl Mailbox {
                     Act::Search
                 }
             }
+            "enter" | "return" if self.popup == Some(Popup::Smart) => Act::SmartQuery(None),
+            "enter" | "return" if self.popup == Some(Popup::RuleMatch) => Act::RuleFromForm,
             "enter" | "return" if self.popup == Some(Popup::Advanced) => Act::Advanced,
             "enter" | "return" if self.popup == Some(Popup::LabelEdit) => Act::SaveLabel,
             "tab" if editing && self.draft.is_some() => {

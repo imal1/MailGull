@@ -20,6 +20,16 @@ fn main() {
         .flag("-fblocks")
         .include(format!("{}/usr/include/libxml2", sdk.trim()))
         .compile("mailgull_mac");
+    // Clang emits __isPlatformVersionAtLeast for @available. Rust links
+    // with -nodefaultlibs, so include Apple's runtime on the final link.
+    let runtime = std::process::Command::new("xcrun")
+        .args(["clang", "--print-file-name=libclang_rt.osx.a"])
+        .output()
+        .unwrap();
+    let runtime = String::from_utf8(runtime.stdout).unwrap();
+    let directory = std::path::Path::new(runtime.trim()).parent().unwrap();
+    println!("cargo:rustc-link-search=native={}", directory.display());
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
     for framework in [
         "AppKit",
         "Foundation",

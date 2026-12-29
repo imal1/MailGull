@@ -97,8 +97,9 @@ fn local_consent_is_required_even_with_loopback_proxy() -> Result<()> {
     };
     for (consent, name) in [
         (false, "local"),
-        (true, "Group/routed"),
-        (true, " group/switch "),
+        (false, "group/cheap-first"),
+        (true, ""),
+        (true, "   "),
     ] {
         s.model_local_confirmed = consent;
         s.model = name.into();
@@ -108,6 +109,19 @@ fn local_consent_is_required_even_with_loopback_proxy() -> Result<()> {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+    let (url, server) = respond_once(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ))?;
+    s.model_url = url;
+    s.model_local_confirmed = true;
+    s.model = "group/cheap-first".into();
+    assert_eq!(
+        ai::run(&s, "", Task::Summary, "synthetic", &[], |_| true)?,
+        "ok"
+    );
+    server.join().unwrap()?;
     Ok(())
 }
 

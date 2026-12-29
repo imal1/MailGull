@@ -351,7 +351,7 @@ impl Jobs {
                                 }
                             }
                             Err(e) => {
-                                report(&tx, &account, Event::Status(format!("同步暂停 · {e}")));
+                                report(&tx, &account, Event::Status(format!("同步暂停 · {e:#}")));
                                 wait = 120;
                             }
                         }
