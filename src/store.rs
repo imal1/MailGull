@@ -133,7 +133,7 @@ impl Store {
                 current.aliases.clone_from(&local.aliases);
             }
             current.dark = local.dark;
-            current.glass = local.glass;
+            current.auto_dark = local.auto_dark;
             current.compact = local.compact;
             current.split = local.split;
             current.notifications = local.notifications;

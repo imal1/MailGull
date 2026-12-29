@@ -125,12 +125,9 @@ impl Mailbox {
             .rounded(px(12.))
             .shadow_lg()
             .p(px(5.))
-            .bg(tint(
-                p.sheet,
-                0.98 * (1. - self.glass_level() as f32 * 0.0013),
-            ))
+            .bg(tint(p.sheet, 0.92))
             .border_1()
-            .border_color(if self.settings.dark {
+            .border_color(if self.dark() {
                 rgba(0xdaeaff36)
             } else {
                 rgba(0xffffffcc)
@@ -1164,12 +1161,9 @@ impl Mailbox {
         let surface = col()
             .w(px(width))
             .min_h_0()
-            .bg(tint(
-                p.sheet,
-                0.98 * (1. - self.glass_level() as f32 * 0.0013),
-            ))
+            .bg(tint(p.sheet, 0.92))
             .border_1()
-            .border_color(if self.settings.dark {
+            .border_color(if self.dark() {
                 rgba(0xdaeaff36)
             } else {
                 rgba(0xffffffcc)

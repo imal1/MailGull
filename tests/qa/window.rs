@@ -678,3 +678,22 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
     context.quit();
     Ok(())
 }
+
+#[::core::prelude::v1::test]
+fn auto_dark_tracks_system_appearance_and_manual_override() -> Result<()> {
+    with_mailbox(|a, w, cx| {
+        assert!(!a.settings.auto_dark && !a.dark());
+        a.system_dark = true;
+        a.perform(Act::ToggleSetting("auto-dark"), w, cx);
+        assert!(a.settings.auto_dark && a.dark() && a.editors["q"].read(cx).dark);
+        a.sync_system_appearance(w, cx);
+        assert!(!a.system_dark && !a.dark() && !a.editors["q"].read(cx).dark);
+        a.perform(Act::ToggleSetting("dark"), w, cx);
+        assert!(!a.settings.auto_dark && a.settings.dark && a.dark());
+        a.perform(Act::ToggleSetting("auto-dark"), w, cx);
+        assert!(a.settings.auto_dark && !a.dark());
+        a.perform(Act::ToggleSetting("auto-dark"), w, cx);
+        assert!(!a.settings.auto_dark && !a.settings.dark && !a.dark());
+        Ok(())
+    })
+}

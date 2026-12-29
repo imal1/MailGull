@@ -88,12 +88,7 @@ impl Mailbox {
                 BoxShadow::new(
                     px(0.),
                     px(12.),
-                    rgba(if self.settings.dark {
-                        0x01082588
-                    } else {
-                        0x17346729
-                    })
-                    .into(),
+                    rgba(if self.dark() { 0x01082588 } else { 0x17346729 }).into(),
                 )
                 .blur_radius(px(44.)),
                 BoxShadow::new(px(0.), px(2.), rgba(0x11346521).into()).blur_radius(px(6.)),
@@ -102,7 +97,7 @@ impl Mailbox {
             .bg(tint(p.sheet, 0.98))
             .overflow_hidden()
             .border_1()
-            .border_color(if self.settings.dark {
+            .border_color(if self.dark() {
                 rgba(0xdaeaff36)
             } else {
                 rgba(0xffffffcc)
@@ -113,7 +108,7 @@ impl Mailbox {
             .gap(px(4.))
             .pl(px(14.))
             .pr(px(8.))
-            .bg(if self.settings.dark {
+            .bg(if self.dark() {
                 rgba(0x4597ff32)
             } else {
                 rgba(0x2787fa17)

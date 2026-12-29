@@ -744,67 +744,19 @@ async fn run(window: Handle, offscreen: bool, cx: &mut AsyncApp) -> Result<()> {
     action(window, Act::Discard, cx)?;
     action(window, Act::Screen(Screen::Settings), cx)?;
     render(window, Some("settings"), cx)?;
-    // The 1280×820 floating window places the thumb centers at x=865…1041.
-    let slider_x = |level: f32| 865. + 176. * level / 100.;
-    click_at(window, slider_x(25.), 338., cx)?;
+    action(window, Act::ToggleSetting("auto-dark"), cx)?;
     ensure!(
         window.update(cx, |app, _, _| app
             .db
             .settings()
-            .is_ok_and(|s| s.glass == Some(25)
-                && app.settings.glass == s.glass
-                && app.glass_drag.is_none()))?,
-        "glass level was not saved on release"
+            .is_ok_and(|s| s.auto_dark && app.settings.auto_dark))?,
+        "auto-dark preference was not persisted"
     );
-    render(window, None, cx)?;
-    handle.update(cx, |_, w, cx| {
-        w.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx)
-    })?;
+    action(window, Act::ToggleSetting("auto-dark"), cx)?;
     ensure!(
-        window.update(cx, |app, _, _| app.settings.glass == Some(26))?,
-        "mouse selection should leave the glass slider keyboard-accessible"
+        window.update(cx, |app, _, _| !app.settings.auto_dark)?,
+        "auto-dark toggle did not disable"
     );
-    render(window, None, cx)?;
-    let target = point(px(slider_x(64.)), px(338.));
-    handle.update(cx, |_, w, cx| {
-        w.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                position: point(px(slider_x(26.)), px(338.)),
-                button: MouseButton::Left,
-                click_count: 1,
-                first_mouse: false,
-                modifiers: Modifiers::default(),
-            }),
-            cx,
-        );
-        w.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position: target,
-                pressed_button: Some(MouseButton::Left),
-                modifiers: Modifiers::default(),
-            }),
-            cx,
-        );
-    })?;
-    ensure!(
-        window.update(cx, |app, _, _| app.glass_drag == Some(64)
-            && app.settings.glass == Some(26))?,
-        "drag should preview the glass level without saving it"
-    );
-    handle.update(cx, |_, w, cx| {
-        w.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                position: target,
-                button: MouseButton::Left,
-                click_count: 1,
-                modifiers: Modifiers::default(),
-            }),
-            cx,
-        );
-    })?;
-    action(window, Act::Screen(Screen::Settings), cx)?;
-    ensure!(window.update(cx, |app, _, _| app.settings.glass == Some(64)
-        && app.glass_drag.is_none())?);
     action(window, Act::Screen(Screen::Subscriptions), cx)?;
     let id = window.update(cx, |app, _, _| {
         ensure!(

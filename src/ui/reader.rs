@@ -407,15 +407,14 @@ impl Mailbox {
         view.reserve_action::<crate::Quit>();
         view.reserve_action::<crate::NewMail>();
         view.reserve_action::<crate::Search>();
-        let p = self.palette();
-        view.set_background(rgb(p.sheet), cx);
+        view.set_background(transparent_black(), cx);
         self.web = Some(WebThread {
             host,
             view,
             remote_token: unique(),
             last_digest: 0,
             gutter: 0.,
-            dark: self.settings.dark,
+            dark: self.dark(),
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
@@ -486,14 +485,14 @@ impl Mailbox {
             return;
         }
         self.ensure_web(window, cx);
+        let dark = self.dark();
         let (last_digest, token) = {
             let Some(web) = self.web.as_mut() else {
                 return;
             };
-            if web.dark != self.settings.dark {
-                web.dark = self.settings.dark;
-                let p = Palette::new(self.settings.dark);
-                web.view.set_background(rgb(p.sheet), cx);
+            if web.dark != dark {
+                web.dark = dark;
+                web.view.set_background(transparent_black(), cx);
             }
             (web.last_digest, web.remote_token.clone())
         };
@@ -531,7 +530,7 @@ impl Mailbox {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.reader.tid.hash(&mut h);
-        self.settings.dark.hash(&mut h);
+        self.dark().hash(&mut h);
         self.settings.split.hash(&mut h);
         self.narrow.hash(&mut h);
         self.show_files.hash(&mut h);
@@ -569,7 +568,7 @@ impl Mailbox {
         self.reader.plain_mode.contains(&m.id).hash(&mut h);
         self.is_remote_allowed(m).hash(&mut h);
         (tr_active && self.ai.sources.contains(&m.id)).hash(&mut h);
-        self.settings.dark.hash(&mut h);
+        self.dark().hash(&mut h);
         self.settings.split.hash(&mut h);
         self.show_files.hash(&mut h);
         self.page.highlights.hash(&mut h);
@@ -695,7 +694,7 @@ impl Mailbox {
                             cid_known: Some(&known),
                             allow_remote_images: remote_allowed,
                             remote_token,
-                            dark: self.settings.dark,
+                            dark: self.dark(),
                             shadow: true,
                         },
                     );
@@ -778,7 +777,7 @@ impl Mailbox {
 
         let payload = serde_json::json!({
             "tid": r.tid,
-            "dark": self.settings.dark,
+            "dark": self.dark(),
             "split": self.settings.split,
             "narrow": self.narrow && self.settings.split,
             "messages": items,
@@ -941,7 +940,6 @@ impl Mailbox {
             .min_w_0()
             .h_full()
             .items_center()
-            .bg(tint(p.sheet, 0.82 * 0.98))
             .child(header)
             .child(body)
     }
