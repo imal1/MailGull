@@ -270,7 +270,7 @@ static void checkChrome(void) {
         for (NSView *item in @[view.pane,view.search,view.smart]) {
             assert([item isKindOfClass:NSGlassEffectView.class]);
             NSGlassEffectView *glass = (NSGlassEffectView *)item;
-            assert(glass.style == NSGlassEffectViewStyleRegular);
+            assert(glass.style == (item == view.pane ? NSGlassEffectViewStyleClear : NSGlassEffectViewStyleRegular));
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
             if (@available(macOS 27.0, *)) assert(glass.effectIsInteractive == (item != view.pane));
 #endif

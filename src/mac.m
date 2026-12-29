@@ -71,8 +71,9 @@ static char *jsonString(id object) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         NSGlassEffectView *glass = [NSGlassEffectView new];
-        // Regular glass diffuses fine detail even when the window is key.
-        glass.style = NSGlassEffectViewStyleRegular;
+        // Clear glass keeps desktop translucency visible in both Light and Dark Aqua;
+        // regular glass gives interactive top-bar pills elevated contrast.
+        glass.style = interactive ? NSGlassEffectViewStyleRegular : NSGlassEffectViewStyleClear;
         glass.cornerRadius = radius;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
         if (@available(macOS 27.0, *)) glass.effectIsInteractive = interactive;
@@ -127,17 +128,16 @@ static char *jsonString(id object) {
                  workspace.accessibilityDisplayShouldIncreaseContrast;
     CGFloat amount = solid ? 0 : self.level * .01;
     self.pane.hidden = amount == 0;
-    // AppKit already lightens the backdrop. Apply a light neutral wash over
-    // the material, returning to a solid window background at zero.
-    CGFloat alpha = 1 - amount * (self.dark ? .68 : .90);
+    // Clear Liquid Glass adapts to Aqua and Dark Aqua natively. Apply a neutral
+    // wash matching the requested transparency, returning to solid at zero.
+    CGFloat alpha = 1.0 - amount;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
-        ((NSGlassEffectView *)self.pane).tintColor = self.dark || amount == 0 ? nil :
-            [NSColor colorWithSRGBRed:.55 green:.65 blue:.82 alpha:.02];
+        ((NSGlassEffectView *)self.pane).tintColor = nil;
     }
 #endif
-    NSColor *color = self.dark ? [NSColor colorWithSRGBRed:0.095 green:0.112 blue:0.140 alpha:alpha]
-                               : [NSColor colorWithSRGBRed:0.972 green:0.978 - amount * .008 blue:0.990 alpha:alpha];
+    NSColor *color = self.dark ? [NSColor colorWithSRGBRed:0.085 green:0.095 blue:0.112 alpha:alpha]
+                               : [NSColor colorWithSRGBRed:0.985 green:0.988 blue:0.992 alpha:alpha];
     self.wash.layer.backgroundColor = color.CGColor;
 }
 -(void)dealloc {
@@ -654,8 +654,8 @@ static NSString *threadShellHtml(void) {
         "<meta name=\"color-scheme\" content=\"light dark\">"
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src mailgull-cid: mailgull-remote: data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-src 'none'\">"
         "<style>"
-        ":root{color-scheme:light;--bg:#fdfefe;--subtle:#f1f4f8;--dim:#637188;--icons:#405168;--chip:#e0ebfa;--on-chip:#1b4069;--hover:#e4effe;--sel:#c6deff;--border:#dfe6ef;--ink:#212a3b;--muted:#576479;--blue:#1558c8;--bad:#b12a36;--mark-bg:#fdeea7;--mark-ink:#212a3b}"
-        ":root[data-theme='dark']{color-scheme:dark;--bg:#1e2838;--subtle:#293349;--dim:#b4c1d5;--icons:#c1cee2;--chip:#304562;--on-chip:#d6e6ff;--hover:#293c56;--sel:#244b79;--border:#323e51;--ink:#f4f7ff;--muted:#c2cfdf;--blue:#abcaff;--bad:#ffb4b8;--mark-bg:#765923;--mark-ink:#fff5cc}"
+        ":root{color-scheme:light;--bg:transparent;--menu-bg:#fdfefe;--subtle:rgba(241,244,248,.82);--dim:#637188;--icons:#405168;--chip:#e0ebfa;--on-chip:#1b4069;--hover:#e4effe;--sel:#c6deff;--border:#dfe6ef;--ink:#212a3b;--muted:#576479;--blue:#1558c8;--bad:#b12a36;--mark-bg:#fdeea7;--mark-ink:#212a3b}"
+        ":root[data-theme='dark']{color-scheme:dark;--bg:transparent;--menu-bg:#1e2838;--subtle:rgba(41,51,73,.72);--dim:#b4c1d5;--icons:#c1cee2;--chip:#304562;--on-chip:#d6e6ff;--hover:#293c56;--sel:#244b79;--border:#323e51;--ink:#f4f7ff;--muted:#c2cfdf;--blue:#abcaff;--bad:#ffb4b8;--mark-bg:#765923;--mark-ink:#fff5cc}"
         "*{box-sizing:border-box}"
         "html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;-webkit-font-smoothing:antialiased}"
         "html{scrollbar-width:thin;scrollbar-color:transparent transparent;overflow-x:hidden}html:hover{scrollbar-color:var(--border) transparent}"
@@ -679,7 +679,7 @@ static NSString *threadShellHtml(void) {
         ".mg-link:hover,.mg-tool:hover,.mg-file:hover{background:var(--hover)}"
         ".mg-tool{width:28px;height:28px;border-radius:50%;font-size:15px;display:flex;align-items:center;justify-content:center;color:var(--icons);flex:none}"
         ".mg-details-btn{width:22px;height:22px;color:var(--blue)}"
-        ".mg-menu{border:1px solid var(--border);margin:0;padding:5px;background:var(--bg);border-radius:12px;box-shadow:0 8px 28px #17346729;max-height:calc(100vh - 16px);max-width:calc(100vw - 16px);overflow:auto}"
+        ".mg-menu{border:1px solid var(--border);margin:0;padding:5px;background:var(--menu-bg);border-radius:12px;box-shadow:0 8px 28px #17346729;max-height:calc(100vh - 16px);max-width:calc(100vw - 16px);overflow:auto}"
         ".mg-menu .mg-link{width:100%;display:block;text-align:left;color:var(--ink);border-radius:7px;padding:5px 10px}"
         ".mg-details{margin:8px 0;padding:9px 12px;border-radius:9px;background:var(--subtle);font-size:12px;display:flex;flex-direction:column;gap:4px}"
         ".mg-drow{display:flex;gap:8px;align-items:flex-start}"
@@ -920,6 +920,7 @@ void *mg_thread_create(MGResourceHandler resFn, void *resCtx,
                                                          name:@"mgAction"];
         MGThreadWebView *web = [[MGThreadWebView alloc] initWithFrame:NSMakeRect(0, 0, 720, 600)
                                                         configuration:config];
+        [web setValue:@NO forKey:@"drawsBackground"];
         // WebKit sits above the GPUI surface and uses flipped coordinates.
         // Only its lower-right corner touches the window border.
         web.wantsLayer = YES;

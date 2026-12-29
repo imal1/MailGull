@@ -782,7 +782,6 @@ impl Mailbox {
                 match s {
                     Screen::Settings => {
                         self.preference = Preference::Appearance;
-                        self.glass_drag = None;
                         self.settings = self.db.settings()?;
                         self.settings_to_fields(cx);
                     }
@@ -797,15 +796,8 @@ impl Mailbox {
                     self.execute(Act::Screen(Screen::Settings), w, cx)?;
                 }
                 self.popup = None;
-                self.glass_drag = None;
                 self.preference = page;
                 self.focus("root");
-            }
-            Act::Glass(level) => {
-                self.glass_drag = None;
-                let mut next = self.settings.clone();
-                next.glass = Some(level.min(100));
-                self.settings = self.db.save_local_preferences(&next)?;
             }
             Act::Toggle(p) => {
                 self.menu_anchor = Bounds::centered_at(w.mouse_position(), size(px(30.), px(30.)));
@@ -1718,14 +1710,18 @@ impl Mailbox {
                         self.persist_draft(cx)?;
                         return Ok(());
                     }
-                    "dark" => {
-                        self.settings.dark = !self.settings.dark;
-                        for e in self.editors.values() {
-                            e.update(cx, |editor, cx| {
-                                editor.dark = self.settings.dark;
-                                cx.notify();
-                            });
+                    "auto-dark" => {
+                        self.settings.auto_dark = !self.settings.auto_dark;
+                        if !self.settings.auto_dark {
+                            self.settings.dark = self.system_dark;
                         }
+                        self.sync_editor_theme(cx);
+                    }
+                    "dark" => {
+                        let next = !self.dark();
+                        self.settings.auto_dark = false;
+                        self.settings.dark = next;
+                        self.sync_editor_theme(cx);
                     }
                     "dense" => self.settings.compact = !self.settings.compact,
                     "split" => self.settings.split = !self.settings.split,

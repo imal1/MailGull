@@ -338,8 +338,7 @@ pub struct Settings {
     pub aliases: Vec<String>,
     pub signature: String,
     pub dark: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub glass: Option<u8>,
+    pub auto_dark: bool,
     pub compact: bool,
     pub split: bool,
     pub notifications: bool,

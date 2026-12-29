@@ -92,7 +92,6 @@ enum Act {
     Tab(usize),
     Screen(Screen),
     Preference(Preference),
-    Glass(u8),
     Toggle(Popup),
     Close,
     Search,
@@ -273,7 +272,7 @@ pub struct Mailbox {
     editors: BTreeMap<String, Entity<Editor>>,
     screen: Screen,
     preference: Preference,
-    glass_drag: Option<u8>,
+    system_dark: bool,
     popup: Option<Popup>,
     menu_anchor: Bounds<Pixels>,
     file_panel_open: bool,
@@ -496,7 +495,10 @@ impl Mailbox {
             editors: BTreeMap::new(),
             screen: Screen::Mail,
             preference: Preference::Appearance,
-            glass_drag: None,
+            system_dark: matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
             popup: None,
             menu_anchor: Bounds::default(),
             file_panel_open: false,
@@ -589,6 +591,10 @@ impl Mailbox {
             cx.notify();
         })
         .detach();
+        cx.observe_window_appearance(window, |app, window, cx| {
+            app.sync_system_appearance(window, cx);
+        })
+        .detach();
         cx.on_app_quit(|app, cx| {
             if app.dirty
                 && let Err(e) = app.persist_draft(cx)
@@ -658,7 +664,7 @@ impl Mailbox {
                 matches!(key, "key" | "mx_password" | "mx_smtp_password"),
                 cx,
             );
-            e.dark = self.settings.dark;
+            e.dark = self.dark();
             e
         });
         let k = key.to_owned();
@@ -742,11 +748,35 @@ impl Mailbox {
             self.set(name, val, cx);
         }
         self.set("key", "", cx);
+        self.sync_editor_theme(cx);
+    }
+    pub(super) fn dark(&self) -> bool {
+        if self.settings.auto_dark {
+            self.system_dark
+        } else {
+            self.settings.dark
+        }
+    }
+    pub(super) fn sync_editor_theme(&self, cx: &mut Context<Self>) {
+        let dark = self.dark();
         for e in self.editors.values() {
-            e.update(cx, |e, cx| {
-                e.dark = s.dark;
+            e.update(cx, |editor, cx| {
+                editor.dark = dark;
                 cx.notify();
             });
+        }
+    }
+    fn sync_system_appearance(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        if self.system_dark != system_dark {
+            self.system_dark = system_dark;
+            if self.settings.auto_dark {
+                self.sync_editor_theme(cx);
+                cx.notify();
+            }
         }
     }
     fn focus(&mut self, name: &str) {
@@ -774,7 +804,7 @@ impl Mailbox {
                 .is_none_or(|s| s.receive == mail::Receive::Imap)
     }
     fn palette(&self) -> Palette {
-        Palette::new(self.settings.dark)
+        Palette::new(self.dark())
     }
     fn reading(&self) -> bool {
         self.reader.tid != 0

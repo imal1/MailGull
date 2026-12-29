@@ -168,14 +168,14 @@ impl Mailbox {
         let m = self.layout;
         let focused = self.editors["q"].read(cx).focus.is_focused(w);
         let material = self.chrome.is_some() && (!cfg!(feature = "ui-tests") || w.is_visible());
-        let glass = self.glass_level() as f32 / 100.;
-        let highlight = if self.settings.dark {
+        let dark = self.dark();
+        let highlight = if dark {
             rgba(0xdaeaff36)
         } else {
             rgba(0xffffffcc)
         };
         let control_color = if material {
-            tint(p.sheet, (0.98 - glass * 0.64) * 0.96)
+            tint(p.sheet, if dark { 0.22 } else { 0.50 })
         } else {
             rgb(p.field).into()
         };
@@ -483,7 +483,7 @@ impl Mailbox {
                     .gap(px(7.))
                     .rounded_full()
                     .bg(rgb(p.blue))
-                    .shadow(if self.settings.dark {
+                    .shadow(if self.dark() {
                         vec![
                             BoxShadow::new(px(0.), px(2.), rgba(0x01081445).into())
                                 .blur_radius(px(4.)),
@@ -1251,11 +1251,7 @@ impl Mailbox {
             .font_weight(FontWeight::NORMAL)
             .text_color(tint(
                 p.faint,
-                if split || self.settings.dark {
-                    0.94
-                } else {
-                    0.86
-                },
+                if split || self.dark() { 0.94 } else { 0.86 },
             ))
             .line_height(px(SPLIT_PREVIEW))
             .truncate()
@@ -1310,10 +1306,10 @@ impl Mailbox {
             .overflow_hidden()
             .when(chosen, |d| d.bg(rgb(p.chosen)))
             .when(unread && !chosen && !split, |d| {
-                d.bg(tint(p.sheet, 0.59 * 0.98))
+                d.bg(tint(p.sheet, if self.dark() { 0.14 } else { 0.40 }))
             })
             .border_b_1()
-            .border_color(if self.settings.dark {
+            .border_color(if self.dark() {
                 rgba(0xc1daff23)
             } else {
                 rgba(0x26365518)
@@ -1623,7 +1619,7 @@ impl Mailbox {
             .child(icon(
                 "inbox",
                 32.,
-                if self.settings.dark { p.blue } else { 0x0066cc },
+                if self.dark() { p.blue } else { 0x0066cc },
             ))
             .child(medium("欢迎使用 MailGull", 16., p.ink).line_height(px(22.)))
             .child(
@@ -1711,13 +1707,10 @@ impl Render for Mailbox {
         }
         self.layout = metrics;
         self.narrow = metrics.width <= 1080.;
+        let dark = self.dark();
         if let Some((_, host)) = &self.chrome {
-            host.update(
-                metrics.glass_frames(),
-                metrics.radius,
-                self.settings.dark,
-                self.glass_level(),
-            );
+            // Fixed 50% liquid glass transparency for sidebar and top chrome.
+            host.update(metrics.glass_frames(), metrics.radius, dark, 50);
         }
         if let Some(f) = self.focus_after.take() {
             if let Some(editor) = self.editors.get(&f) {
@@ -1731,7 +1724,7 @@ impl Render for Mailbox {
         let p = self.palette();
         let content = match self.screen {
             Screen::Mail => self.mail_panel(cx).into_any_element(),
-            Screen::Settings => self.preferences(window, cx).into_any_element(),
+            Screen::Settings => self.preferences(cx).into_any_element(),
             Screen::Subscriptions => self.subscription_view(cx).into_any_element(),
             Screen::Drafts | Screen::Queue => self.saved(cx).into_any_element(),
             Screen::InboxAI => self.inbox_ai(cx).into_any_element(),
@@ -1747,7 +1740,7 @@ impl Render for Mailbox {
             )
             .rounded(px(radius))
             .border_1()
-            .border_color(if self.settings.dark {
+            .border_color(if dark {
                 rgba(0xdaeaff36)
             } else {
                 rgba(0xffffffcc)
@@ -1794,19 +1787,12 @@ impl Render for Mailbox {
                             .flex_1()
                             .h_full()
                             .min_w_0()
-                            .bg(tint(
-                                if self.settings.dark {
-                                    0x1a2230
-                                } else {
-                                    0xfbfcff
-                                },
-                                1.0 - self.glass_level() as f32 * 0.0017,
-                            ))
+                            .bg(tint(if dark { 0x161c26 } else { 0xfdfeff }, 0.80))
                             .rounded_tl(px(14.))
                             .rounded_br(px(metrics.inner_radius()))
                             .border_t_1()
                             .border_l_1()
-                            .border_color(if self.settings.dark {
+                            .border_color(if dark {
                                 rgba(0xdaeaff36)
                             } else {
                                 rgba(0xffffffcc)
@@ -1879,7 +1865,7 @@ impl Render for Mailbox {
                 .rounded(px((radius - 2.).max(0.)))
                 .border_l_1()
                 .border_t_1()
-                .when(!self.settings.dark, |d| {
+                .when(!dark, |d| {
                     d.shadow(vec![
                         BoxShadow::new(px(0.), px(1.), rgba(0xffffffd9).into())
                             .blur_radius(px(1.))
@@ -1889,7 +1875,7 @@ impl Render for Mailbox {
                             .inset(),
                     ])
                 })
-                .border_color(if self.settings.dark {
+                .border_color(if dark {
                     rgba(0xdaeaff28)
                 } else {
                     rgba(0xffffffad)

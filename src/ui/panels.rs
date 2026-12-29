@@ -134,137 +134,7 @@ impl Mailbox {
                     ),
             )
     }
-    pub(super) fn glass_level(&self) -> u8 {
-        self.glass_drag
-            .or(self.settings.glass)
-            .unwrap_or(64)
-            .min(100)
-    }
-    fn glass_slider(&self, active: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.palette();
-        let level = self.glass_level();
-        let width = (self.layout.width * 0.22).min(196.).round();
-        let thumb = (width - 20.) * (level as f32 / 100.);
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-        let value_at = {
-            let bounds = bounds.clone();
-            move |x: Pixels| {
-                let b = bounds.get();
-                let fraction =
-                    (f32::from(x - b.left()) - 9.) / (f32::from(b.size.width) - 18.).max(1.);
-                (fraction.clamp(0., 1.) * 100.).round() as u8
-            }
-        };
-        let down = value_at.clone();
-        let drag = value_at.clone();
-        let release =
-            move |app: &mut Self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>| {
-                if app.glass_drag.is_some() {
-                    app.perform(Act::Glass(value_at(e.position.x)), w, cx);
-                    cx.stop_propagation();
-                }
-            };
-        let track = row()
-            .relative()
-            .w_full()
-            .h(px(5.))
-            .rounded_full()
-            .bg(rgb(if self.settings.dark {
-                0x47474a
-            } else {
-                0xe6e6e6
-            }))
-            .child(
-                div()
-                    .h_full()
-                    .w(px(thumb + 9.))
-                    .rounded_full()
-                    .bg(rgb(if active { p.blue } else { 0xaaaaaa })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(thumb))
-                    .w(px(18.))
-                    .h(px(14.))
-                    .rounded_full()
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(tint(p.outline, 0.18))
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(1.), rgba(0x00000012).into()).blur_radius(px(2.)),
-                    ]),
-            );
-        let slider = row()
-            .w(px(width))
-            .h(px(16.))
-            .px(px(1.))
-            .child(track)
-            .on_children_prepainted(move |items, _, _| {
-                if let Some(frame) = items.first() {
-                    bounds.set(*frame);
-                }
-            })
-            .id("glass")
-            .focusable()
-            .tab_stop(true)
-            .role(Role::Slider)
-            .aria_label("玻璃通透度")
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .aria_numeric_value(level.into())
-            .aria_numeric_value_step(1.)
-            .aria_value(format!("{level}%"))
-            .cursor_pointer()
-            .rounded_full()
-            .focus_visible(move |s| {
-                s.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), tint(p.focus, 0.7)).spread_radius(px(2.)),
-                ])
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-                    app.glass_drag = Some(down(e.position.x));
-                    // Let GPUI give the slider keyboard focus on mouse-down.
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |app, e: &MouseMoveEvent, _, cx| {
-                if app.glass_drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                    app.glass_drag = Some(drag(e.position.x));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(release.clone()))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
-            .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
-                let n = app.glass_level();
-                let next = match e.keystroke.key.as_str() {
-                    "left" | "down" => n.saturating_sub(1),
-                    "right" | "up" => (n + 1).min(100),
-                    "home" => 0,
-                    "end" => 100,
-                    _ => return,
-                };
-                app.perform(Act::Glass(next), w, cx);
-                cx.stop_propagation();
-                w.prevent_default();
-            }));
-        row()
-            .h(px(28.))
-            .gap(px(8.))
-            .flex_none()
-            .child(text("玻璃通透度", 13., p.ink).line_height(px(19.)))
-            .child(spacer())
-            .child(slider)
-            .child(
-                text(format!("{level}%"), 12.5, p.ink)
-                    .w(px(32.))
-                    .text_right(),
-            )
-    }
-    pub(super) fn preferences(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn preferences(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let s = &self.settings;
         let page = if self.preference == Preference::Vacation && !self.gmail() {
@@ -323,10 +193,10 @@ impl Mailbox {
             .pt(px(16.))
             .pb(px(40.));
         let appearance = box_section("外观与阅读", p)
-            .child(self.preference_switch("深色模式", "dark", s.dark, cx))
+            .child(self.preference_switch("自动深色模式", "auto-dark", s.auto_dark, cx))
+            .child(self.preference_switch("深色模式", "dark", self.dark(), cx))
             .child(self.preference_switch("紧凑列表", "dense", s.compact, cx))
             .child(self.preference_switch("分栏阅读", "split", s.split, cx))
-            .child(self.glass_slider(w.is_window_active(), cx))
             .child(self.preference_switch(
                 "默认阻止远程图片",
                 "block_remote",
@@ -858,7 +728,7 @@ impl Mailbox {
             .child(icon(
                 glyph,
                 32.,
-                if self.settings.dark { p.blue } else { 0x0066cc },
+                if self.dark() { p.blue } else { 0x0066cc },
             ))
             .child(medium(title, 16., p.ink).line_height(px(22.)))
             .child(text(description, 13., p.muted).line_height(px(20.)))
