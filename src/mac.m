@@ -71,9 +71,8 @@ static char *jsonString(id object) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         NSGlassEffectView *glass = [NSGlassEffectView new];
-        // Clear glass keeps desktop translucency visible in both Light and Dark Aqua;
-        // regular glass gives interactive top-bar pills elevated contrast.
-        glass.style = interactive ? NSGlassEffectViewStyleRegular : NSGlassEffectViewStyleClear;
+        // Standard regular glass diffuses the backdrop while keeping translucency clear.
+        glass.style = NSGlassEffectViewStyleRegular;
         glass.cornerRadius = radius;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
         if (@available(macOS 27.0, *)) glass.effectIsInteractive = interactive;
@@ -126,18 +125,24 @@ static char *jsonString(id object) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     BOOL solid = workspace.accessibilityDisplayShouldReduceTransparency ||
                  workspace.accessibilityDisplayShouldIncreaseContrast;
-    CGFloat amount = solid ? 0 : self.level * .01;
-    self.pane.hidden = amount == 0;
-    // Clear Liquid Glass adapts to Aqua and Dark Aqua natively. Apply a neutral
-    // wash matching the requested transparency, returning to solid at zero.
-    CGFloat alpha = 1.0 - amount;
+    BOOL glass = !solid && self.level > 0;
+    self.pane.hidden = !glass;
+    // Match Gitaa's Standard Liquid Glass backdrop: Regular glass plus a neutral
+    // contrast wash (white 0.42 in light mode, black 0.55 in dark mode), solid when disabled.
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         ((NSGlassEffectView *)self.pane).tintColor = nil;
     }
 #endif
-    NSColor *color = self.dark ? [NSColor colorWithSRGBRed:0.085 green:0.095 blue:0.112 alpha:alpha]
-                               : [NSColor colorWithSRGBRed:0.985 green:0.988 blue:0.992 alpha:alpha];
+    NSColor *color;
+    if (!glass) {
+        color = self.dark ? [NSColor colorWithSRGBRed:0.141 green:0.161 blue:0.196 alpha:1.0]
+                          : [NSColor colorWithSRGBRed:0.965 green:0.973 blue:0.984 alpha:1.0];
+    } else if (self.dark) {
+        color = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.55];
+    } else {
+        color = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.42];
+    }
     self.wash.layer.backgroundColor = color.CGColor;
 }
 -(void)dealloc {
@@ -655,7 +660,7 @@ static NSString *threadShellHtml(void) {
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src mailgull-cid: mailgull-remote: data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-src 'none'\">"
         "<style>"
         ":root{color-scheme:light;--bg:transparent;--menu-bg:#fdfefe;--subtle:rgba(241,244,248,.82);--dim:#637188;--icons:#405168;--chip:#e0ebfa;--on-chip:#1b4069;--hover:#e4effe;--sel:#c6deff;--border:#dfe6ef;--ink:#212a3b;--muted:#576479;--blue:#1558c8;--bad:#b12a36;--mark-bg:#fdeea7;--mark-ink:#212a3b}"
-        ":root[data-theme='dark']{color-scheme:dark;--bg:transparent;--menu-bg:#1e2838;--subtle:rgba(41,51,73,.72);--dim:#b4c1d5;--icons:#c1cee2;--chip:#304562;--on-chip:#d6e6ff;--hover:#293c56;--sel:#244b79;--border:#323e51;--ink:#f4f7ff;--muted:#c2cfdf;--blue:#abcaff;--bad:#ffb4b8;--mark-bg:#765923;--mark-ink:#fff5cc}"
+        ":root[data-theme='dark']{color-scheme:dark;--bg:transparent;--menu-bg:#1c2027;--subtle:rgba(41,49,62,.76);--dim:#abb7c7;--icons:#bdc6d5;--chip:#29313e;--on-chip:#dce8f8;--hover:#29313e;--sel:#244673;--border:#353f4e;--ink:#f3f5fb;--muted:#bdc6d5;--blue:#67b5ff;--bad:#ff9692;--mark-bg:#6e5524;--mark-ink:#fff5cc}"
         "*{box-sizing:border-box}"
         "html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;-webkit-font-smoothing:antialiased}"
         "html{scrollbar-width:thin;scrollbar-color:transparent transparent;overflow-x:hidden}html:hover{scrollbar-color:var(--border) transparent}"

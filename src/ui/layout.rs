@@ -175,7 +175,10 @@ impl Mailbox {
             rgba(0xffffffcc)
         };
         let control_color = if material {
-            tint(p.sheet, if dark { 0.22 } else { 0.50 })
+            tint(
+                if dark { 0x242a35 } else { 0xfafcff },
+                if dark { 0.72 } else { 0.78 },
+            )
         } else {
             rgb(p.field).into()
         };
@@ -297,6 +300,12 @@ impl Mailbox {
             .w_full()
             .h(px(m.top))
             .flex_none()
+            .when(material, |d| {
+                d.bg(tint(
+                    if dark { 0x263245 } else { 0xffffff },
+                    if dark { 0.30 } else { 0.28 },
+                ))
+            })
             .child(
                 div()
                     .absolute()
@@ -457,14 +466,21 @@ impl Mailbox {
                 })
             })
     }
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, material: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
+        let dark = self.dark();
         let collapsed = self.collapsed;
         let short = self.layout.height <= 760.;
         let nav = col()
             .w(px(self.layout.side))
             .h_full()
             .flex_none()
+            .when(material, |d| {
+                d.bg(tint(
+                    if dark { 0x1c2634 } else { 0xf4f9ff },
+                    if dark { 0.24 } else { 0.33 },
+                ))
+            })
             .px(px(if collapsed || self.narrow { 9. } else { 12. }))
             .pt(px(3.))
             .gap(px(if self.layout.height <= 720. { 10. } else { 13. }))
@@ -876,7 +892,7 @@ impl Mailbox {
         let compact = self.layout.width <= 960.;
         let control = if compact { 26. } else { 28. };
         let spacing = if compact { 1. } else { 2. };
-        let mut bar = self.layout.bar().bg(tint(p.sheet, 0.18));
+        let mut bar = self.layout.bar();
         let mut group = row().flex_none().gap(px(if compact { 1. } else { 2. }));
         if busy {
             if reading {
@@ -1306,7 +1322,10 @@ impl Mailbox {
             .overflow_hidden()
             .when(chosen, |d| d.bg(rgb(p.chosen)))
             .when(unread && !chosen && !split, |d| {
-                d.bg(tint(p.sheet, if self.dark() { 0.14 } else { 0.40 }))
+                d.bg(tint(
+                    if self.dark() { 0xffffff } else { p.sheet },
+                    if self.dark() { 0.05 } else { 0.28 },
+                ))
             })
             .border_b_1()
             .border_color(if self.dark() {
@@ -1708,9 +1727,10 @@ impl Render for Mailbox {
         self.layout = metrics;
         self.narrow = metrics.width <= 1080.;
         let dark = self.dark();
+        let material =
+            self.chrome.is_some() && (!cfg!(feature = "ui-tests") || window.is_visible());
         if let Some((_, host)) = &self.chrome {
-            // Fixed 50% liquid glass transparency for sidebar and top chrome.
-            host.update(metrics.glass_frames(), metrics.radius, dark, 50);
+            host.update(metrics.glass_frames(), metrics.radius, dark, 1);
         }
         if let Some(f) = self.focus_after.take() {
             if let Some(editor) = self.editors.get(&f) {
@@ -1739,9 +1759,10 @@ impl Render for Mailbox {
                 |d| d.bg(rgb(p.base)),
             )
             .rounded(px(radius))
+            .overflow_hidden()
             .border_1()
             .border_color(if dark {
-                rgba(0xdaeaff36)
+                rgba(0xffffff22)
             } else {
                 rgba(0xffffffcc)
             })
@@ -1781,19 +1802,22 @@ impl Render for Mailbox {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(cx))
+                    .child(self.sidebar(material, cx))
                     .child(
                         col()
                             .flex_1()
                             .h_full()
                             .min_w_0()
-                            .bg(tint(if dark { 0x161c26 } else { 0xfdfeff }, 0.80))
+                            .bg(tint(
+                                if dark { 0x1c2027 } else { 0xffffff },
+                                if material { 0.44 } else { 0.94 },
+                            ))
                             .rounded_tl(px(14.))
                             .rounded_br(px(metrics.inner_radius()))
                             .border_t_1()
                             .border_l_1()
                             .border_color(if dark {
-                                rgba(0xdaeaff36)
+                                rgba(0xffffff1c)
                             } else {
                                 rgba(0xffffffcc)
                             })

@@ -82,7 +82,6 @@ impl Mailbox {
             .bar()
             .border_b_1()
             .border_color(rgb(p.border))
-            .bg(tint(p.sheet, 0.18))
             .child(
                 tool("return", "back", Act::Close, p, cx)
                     .when(self.layout.width <= 960., |d| d.size(px(26.))),
