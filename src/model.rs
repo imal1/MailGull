@@ -338,6 +338,8 @@ pub struct Settings {
     pub aliases: Vec<String>,
     pub signature: String,
     pub dark: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass: Option<u8>,
     pub compact: bool,
     pub split: bool,
     pub notifications: bool,
@@ -351,6 +353,8 @@ pub struct Settings {
     pub translation: String,
     pub vacation: Vacation,
     pub filters: Vec<Rule>,
+    pub block_remote_images: bool,
+    pub trusted_senders: Vec<String>,
     pub oauth_client_id: String,
     pub mail: Option<crate::mail::Config>,
 }

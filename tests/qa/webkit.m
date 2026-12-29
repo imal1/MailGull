@@ -13,6 +13,68 @@
 #import "../../src/mac.m"
 #undef NSWindow
 
+// Exercise the embedded reader as well as the separate HTML preview. A theme
+// or details change must replace the old card without duplicating the thread.
+static BOOL checkThread(void) {
+    void *ptr=mg_thread_create(NULL,NULL,NULL,NULL);
+    MGThreadWebView *view=(__bridge MGThreadWebView *)ptr;
+    view.frame=NSMakeRect(0,0,420,560);
+    mg_thread_layout(ptr,.125,18,.25,23);
+    assert(view.layer.masksToBounds && view.layer.maskedCorners == kCALayerMaxXMaxYCorner);
+    assert(view.layer.cornerRadius == 23);
+    mg_thread_layout(ptr,.125,18,.25,0);
+    assert(view.layer.cornerRadius == 0);
+    mg_thread_layout(ptr,.125,18,.25,23);
+    assert(view.layer.cornerRadius == 23);
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:5];
+    while(!view.shellReady && end.timeIntervalSinceNow>0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    }
+    if(!view.shellReady) { mg_thread_destroy(ptr); return NO; }
+    const int64_t ids[]={1,2};
+    NSDictionary *first=@{@"id":@1,@"ver":@1,@"open":@NO,@"fromName":@"林知夏",@"multi":@YES};
+    for(int version=1;version<=2;version++) {
+        NSDictionary *last=@{@"id":@2,@"ver":@(version),@"open":@YES,@"multi":@YES,
+            @"fromName":@"陈思远",@"plainHtml":@"复核设计稿",@"time":@"10:20",
+            @"hasHtml":@YES,@"forcePlain":@YES,@"canUnsub":@YES,
+            @"details":version==1?@[]:@[@[@"发件人",@"sender@example.test"]],
+            @"files":@[@{@"slot":@0,@"name":@"交互说明.pdf",@"size":@"123 KB"}],@"totalFiles":@1};
+        char *json=jsonString(@{@"tid":@7,@"dark":@(version==2),@"split":@YES,@"narrow":@YES,
+                               @"messages":@[first,last]});
+        mg_thread_update(ptr,json,"",ids,2);
+        free(json);
+    }
+    __block BOOL checked=NO, valid=NO;
+    NSString *check=@"document.querySelectorAll('.mg-card').length===2"
+        " && document.querySelector('.mg-card:last-of-type').dataset.mid==='2'"
+        " && document.querySelectorAll('.mg-footer').length===1"
+        " && [...document.querySelectorAll('.mg-footer .mg-pill')].every(el=>"
+        "    getComputedStyle(el).paddingLeft==='9px' && getComputedStyle(el).paddingRight==='9px')"
+        " && document.documentElement.dataset.theme==='dark'"
+        " && document.querySelector('.mg-details').textContent.includes('sender@example.test')"
+        " && document.querySelector('.mg-plain').textContent==='复核设计稿'"
+        " && document.documentElement.scrollWidth<=innerWidth"
+        " && document.querySelector('.mg-card').getBoundingClientRect().x===18.125"
+        " && document.querySelector('.mg-card').getBoundingClientRect().y===.25"
+        " && (()=>{const btn=document.querySelector('.mg-more'),menu=document.querySelector('.mg-menu');"
+        "    btn.click();const ok=menu.matches(':popover-open') && menu.getBoundingClientRect().right<=innerWidth"
+        "    && ['copy-body','read-html','toggle-plain','unsubscribe','reply-all-msg','forward-msg']"
+        "       .every(a=>menu.querySelector('[data-act='+a+']')?.dataset.id==='2');"
+        "    menu.querySelector('[data-act=copy-body]').click();return ok && !menu.matches(':popover-open');})()"
+        " && ['file-save','file-preview','ask-summary','ask-translate','suggest-reply','reply','reply-all','forward']"
+        "      .every(act=>document.querySelectorAll('[data-act='+act+']').length===1)";
+    [view evaluateJavaScript:check inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+          completionHandler:^(id result,NSError *error) {
+        valid=error==nil && [result isEqual:@YES];
+        checked=YES;
+    }];
+    while(!checked && end.timeIntervalSinceNow>0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    }
+    mg_thread_destroy(ptr);
+    return valid;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -56,6 +118,6 @@ int main(void) {
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.35]];
         if(![view.URL.absoluteString isEqualToString:@"about:blank"] || panel.visible)return 6;
         [panel close];
-        return 0;
+        return checkThread()?0:7;
     }
 }

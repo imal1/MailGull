@@ -6,7 +6,7 @@ MailGull 是一款面向 Apple Silicon Mac 的简体中文邮件客户端。可�
 
 需要配备 Apple Silicon 的 Mac 和 macOS 14 或更高版本。从 [GitHub Releases](https://github.com/imal1/MailGull/releases/latest) 下载 `MailGull-arm64.zip`，解压后将 MailGull 拖到“应用程序”。当前使用本机 ad hoc 签名，未经 Apple 公证。其他 Mac 上的 Gatekeeper 可能会阻止启动。
 
-**0.1.2 的登录范围**　新添加 Gmail 账号需使用应用专用密码。这个发行包暂不支持 Google 或 Microsoft 网页登录，无法新增 Outlook 和 Microsoft 365 账号。升级会保留已有账号、凭据和本地邮件。已连接的账号需要重新授权时，请先确认服务商允许的登录方式，避免直接断开。
+**0.1.3 的登录范围**　新添加 Gmail 账号需使用应用专用密码。这个发行包暂不支持 Google 或 Microsoft 网页登录，无法新增 Outlook 和 Microsoft 365 账号。升级会保留已有账号、凭据和本地邮件。已连接的账号需要重新授权时，请先确认服务商允许的登录方式，避免直接断开。
 
 首次运行进入空的本地邮箱。点“导入邮件”或直接拖入 `.eml`、`.mbox` 文件即可离线阅读与检索。
 

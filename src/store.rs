@@ -133,6 +133,7 @@ impl Store {
                 current.aliases.clone_from(&local.aliases);
             }
             current.dark = local.dark;
+            current.glass = local.glass;
             current.compact = local.compact;
             current.split = local.split;
             current.notifications = local.notifications;
@@ -143,6 +144,8 @@ impl Store {
             current.disable_stream = local.disable_stream;
             current.disable_auto_update = local.disable_auto_update;
             current.translation.clone_from(&local.translation);
+            current.block_remote_images = local.block_remote_images;
+            current.trusted_senders.clone_from(&local.trusted_senders);
         })
     }
     pub fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
@@ -397,7 +400,7 @@ impl Store {
               tid=excluded.tid,ts=excluded.ts,bytes=excluded.bytes,flags=excluded.flags,sender=excluded.sender,
               subject=excluded.subject,snippet=excluded.snippet,labels=excluded.labels,star=excluded.star,
               snooze=excluded.snooze,files=excluded.files,rfc_id=excluded.rfc_id RETURNING id")?
-            .query_row(params![fixed_id,m.uid,tid,m.ts,m.size,flags,m.from,m.subject,compact(&m.text,148),serde_json::to_string(&labels)?,star,snooze,files,m.rfc_id],|r|r.get(0))?;
+            .query_row(params![fixed_id,m.uid,tid,m.ts,m.size,flags,m.from,m.subject,compact(&crate::markup::clean_plain(&m.text,&m.html),148),serde_json::to_string(&labels)?,star,snooze,files,m.rfc_id],|r|r.get(0))?;
         self.conn
             .prepare_cached("INSERT OR REPLACE INTO content VALUES(?,?)")?
             .execute(params![id, serde_json::to_string(m)?])?;

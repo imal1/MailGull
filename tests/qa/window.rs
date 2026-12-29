@@ -178,13 +178,17 @@ fn local_search_works_without_a_model_and_rejects_missing_or_stale_sources() -> 
         assert!(a.banner.take().is_some_and(|b| !b.bad));
         assert!(a.ask(Assist::Summary, cx).is_err());
         a.local_confirm = true;
-        a.set("model", "group/unstable", cx);
+        a.set("model", "   ", cx);
         a.perform(Act::SaveConfig, w, cx);
         assert!(
             a.banner
                 .take()
-                .is_some_and(|b| b.bad && b.message.contains("单一本机模型"))
+                .is_some_and(|b| b.bad && b.message.contains("模型名称"))
         );
+        a.set("model", "group/cheap-first", cx);
+        a.perform(Act::SaveConfig, w, cx);
+        assert!(a.settings.model_local_confirmed && a.settings.model == "group/cheap-first");
+        a.banner = None;
         a.edited("endpoint", cx);
         assert!(!a.local_confirm);
         a.settings.model_local_confirmed = true;

@@ -2,15 +2,15 @@ use super::*;
 use mail::{Auth, Config, Credential, Provider, Receive, Tls};
 
 const FIELDS: &[(&str, &str)] = &[
-    ("mx_email", "name@example.com"),
+    ("mx_email", "name@example.test"),
     ("mx_password", "请输入授权码或专用密码"),
     ("mx_smtp_password", "发信专用密码或授权码"),
-    ("mx_in_host", "收信服务器域名"),
-    ("mx_out_host", "发信服务器域名"),
+    ("mx_in_host", "imap.example.test"),
+    ("mx_out_host", "smtp.example.test"),
     ("mx_in_port", "端口"),
     ("mx_out_port", "端口"),
-    ("mx_in_user", "收信登录名"),
-    ("mx_out_user", "发信登录名"),
+    ("mx_in_user", ""),
+    ("mx_out_user", ""),
 ];
 
 #[derive(Clone)]
@@ -18,6 +18,9 @@ pub(super) enum Action {
     New,
     Edit,
     Choose,
+    SelectProtocol,
+    SelectTls(bool),
+    DismissOptions,
     Provider(Option<Provider>),
     Protocol(Receive),
     Advanced,
@@ -33,6 +36,12 @@ pub(super) enum Action {
     #[cfg(feature = "ui-tests")]
     TestSaved,
 }
+#[derive(Clone, Copy)]
+pub(super) enum Picker {
+    Provider,
+    Protocol,
+    Tls(bool),
+}
 #[derive(Default)]
 pub(super) struct Form {
     pub(super) editing: bool,
@@ -40,7 +49,7 @@ pub(super) struct Form {
     cfg: Config,
     address: String,
     manual: bool,
-    choosing: bool,
+    pub(super) options: Option<Picker>,
     advanced: bool,
     confirmed: bool,
     pub(super) pending: Option<(String, bool)>,
@@ -123,7 +132,7 @@ impl Mailbox {
             editing,
             address,
             manual: editing,
-            advanced: editing,
+            advanced: true,
             ..Form::default()
         };
         self.apply_preset(cfg, cx);
@@ -179,6 +188,9 @@ impl Mailbox {
                     next.tenant = current.tenant;
                     next.client_id = current.client_id;
                 }
+                if old.provider != provider {
+                    self.server.advanced = provider == Provider::Custom;
+                }
                 self.server.address = address;
                 self.apply_preset(next, cx);
             }
@@ -217,6 +229,12 @@ impl Mailbox {
         if !f.editing {
             names.push("mx_email");
         }
+        if f.cfg.auth == Auth::Password {
+            names.push("mx_password");
+            if f.cfg.separate_password {
+                names.push("mx_smtp_password");
+            }
+        }
         if f.advanced && (f.cfg.auth == Auth::Password || !f.cfg.client_id.is_empty()) {
             names.extend([
                 "mx_in_host",
@@ -226,12 +244,6 @@ impl Mailbox {
                 "mx_out_port",
                 "mx_out_user",
             ]);
-        }
-        if f.cfg.auth == Auth::Password {
-            names.push("mx_password");
-            if f.cfg.separate_password {
-                names.push("mx_smtp_password");
-            }
         }
         if names.is_empty() {
             return;
@@ -245,10 +257,15 @@ impl Mailbox {
         } else {
             selected.map_or(0, |i| (i + 1) % n)
         };
-        match names[target] {
-            "mx_password" | "mx_smtp_password" => f.scroll.scroll_to_bottom(),
-            _ => f.scroll.set_offset(Point::default()),
-        }
+        // Each section scrolls as one unit, including its field labels.
+        let section = match names[target] {
+            "mx_email" => 0,
+            "mx_password" | "mx_smtp_password" => 1,
+            "mx_in_host" | "mx_in_port" | "mx_in_user" => 3,
+            _ => 4,
+        };
+        f.scroll.scroll_to_item(section);
+        self.server.options = None;
         self.focus(names[target]);
     }
     pub(super) fn server_action(&mut self, a: Action, cx: &mut Context<Self>) -> Result<()> {
@@ -275,13 +292,20 @@ impl Mailbox {
             }
             _ => (),
         }
+        self.server.options = match a {
+            Action::Choose => Some(Picker::Provider),
+            Action::SelectProtocol => Some(Picker::Protocol),
+            Action::SelectTls(out) => Some(Picker::Tls(out)),
+            _ => None,
+        };
+        if self.server.options.is_some() || matches!(a, Action::DismissOptions) {
+            return Ok(());
+        }
         self.server.result = None;
         match a {
-            Action::Choose => self.server.choosing = !self.server.choosing,
             Action::Provider(selected) => {
                 self.server.manual = selected.is_some();
                 let provider = selected.unwrap_or_else(|| Provider::detect(&self.server.address));
-                self.server.choosing = false;
                 self.server.advanced = provider == Provider::Custom;
                 self.apply_preset(
                     provider.config(&self.server.address, self.server.cfg.receive),
@@ -353,7 +377,7 @@ impl Mailbox {
             Action::Separate => {
                 self.server.cfg.separate_password = !self.server.cfg.separate_password;
                 self.set("mx_smtp_password", "", cx);
-                self.server.scroll.scroll_to_bottom();
+                self.server.scroll.scroll_to_item(1);
                 self.focus(if self.server.cfg.separate_password {
                     "mx_smtp_password"
                 } else {
@@ -466,26 +490,6 @@ impl Mailbox {
     }
 }
 
-fn pill(
-    id: impl Into<ElementId>,
-    title: &'static str,
-    selected: bool,
-    choice: Action,
-    p: Palette,
-    cx: &mut Context<Mailbox>,
-) -> Stateful<Div> {
-    click(id, action(choice), cx)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(11.))
-        .h(px(29.))
-        .flex_none()
-        .rounded(px(9.))
-        .bg(rgb(if selected { p.selected } else { p.subtle }))
-        .hover(move |d| d.bg(rgb(p.chip)))
-        .child(medium(title, 12.5, if selected { p.blue } else { p.muted }))
-}
 fn check(
     label: &'static str,
     yes: bool,
@@ -497,25 +501,152 @@ fn check(
         .flex()
         .items_center()
         .gap(px(7.))
-        .py(px(3.))
-        .child(icon(
-            if yes { "checked" } else { "box" },
-            17.,
-            if yes { p.blue } else { p.faint },
-        ))
-        .child(text(label, 12.5, p.ink))
+        .h(px(24.))
+        .flex_none()
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if yes { Toggled::True } else { Toggled::False })
+        .child(check_box(yes, false, p))
+        .child(text(label, 13., p.ink))
 }
 impl Mailbox {
+    pub(super) fn server_options(&self, picker: Picker, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let cfg = &self.server.cfg;
+        let mut choices = Vec::new();
+        match picker {
+            Picker::Provider => {
+                choices.push((
+                    "自动识别服务商",
+                    !self.server.manual,
+                    Action::Provider(None),
+                ));
+                choices.extend(
+                    Provider::ALL
+                        .into_iter()
+                        .filter(|provider| {
+                            !matches!(provider, Provider::Outlook | Provider::Microsoft365)
+                                || mail::microsoft_client_id().is_some()
+                        })
+                        .map(|provider| {
+                            (
+                                provider.name(),
+                                self.server.manual && provider == cfg.provider,
+                                Action::Provider(Some(provider)),
+                            )
+                        }),
+                );
+            }
+            Picker::Protocol => {
+                for protocol in [Receive::Imap, Receive::Pop3] {
+                    if protocol == Receive::Imap || cfg.provider != Provider::Icloud {
+                        choices.push((
+                            protocol.name(),
+                            protocol == cfg.receive,
+                            Action::Protocol(protocol),
+                        ));
+                    }
+                }
+            }
+            Picker::Tls(out) => {
+                let current = if out {
+                    cfg.outgoing.tls
+                } else {
+                    cfg.incoming.tls
+                };
+                for tls in [Tls::Implicit, Tls::StartTls] {
+                    choices.push((tls.name(), tls == current, Action::Tls(out, tls)));
+                }
+            }
+        }
+        let menu = col()
+            .id("server-options")
+            .w(self.menu_anchor.size.width.max(px(140.)))
+            .max_h(px((self.layout.height - 32.).min(380.)))
+            .overflow_y_scroll()
+            .p(px(4.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .shadow_lg()
+            .occlude()
+            .bg(rgb(p.sheet))
+            .children(
+                choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (name, active, choice))| {
+                        click(("mx-choice", i), action(choice), cx)
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .gap(px(6.))
+                            .rounded(px(6.))
+                            .when(active, |d| d.bg(rgb(p.selected)))
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .when(active, |d| d.child(icon("check", 14., p.blue))),
+                            )
+                            .child(text(name, 13., p.ink).truncate())
+                    }),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(
+                click("dismiss-choices", action(Action::DismissOptions), cx)
+                    .absolute()
+                    .inset_0()
+                    .cursor_default(),
+            )
+            .child(
+                anchored()
+                    .attach(self.menu_anchor, Anchor::BottomLeft)
+                    .offset(point(px(0.), px(4.)))
+                    .snap_to_window_with_margin(px(10.))
+                    .child(menu),
+            )
+    }
+
+    fn server_select(
+        &self,
+        id: &'static str,
+        value: &'static str,
+        select: Action,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        click(id, action(select), cx)
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(32.))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(tint(p.ink, 0.095))
+            .bg(tint(p.sheet, 0.65))
+            .hover(move |d| d.bg(rgb(p.hover)))
+            .child(text(value, 13., p.ink))
+            .child(icon("select", 14., p.ink))
+    }
+
     fn server_endpoint(&self, out: bool, cfg: &Config, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let (name, ep, host, port, user, glyph) = if out {
+        let (name, ep, host, port, user) = if out {
             (
                 "SMTP",
                 &cfg.outgoing,
                 "mx_out_host",
                 "mx_out_port",
                 "mx_out_user",
-                "sent",
             )
         } else {
             (
@@ -524,79 +655,72 @@ impl Mailbox {
                 "mx_in_host",
                 "mx_in_port",
                 "mx_in_user",
-                "inbox",
             )
         };
-        let mut panel = col().flex_1().min_w_0().gap(px(7.)).child(
-            row()
-                .gap(px(7.))
-                .child(icon(glyph, 16., p.blue))
-                .child(medium(
-                    format!("{} · {name}", if out { "发信" } else { "收信" }),
-                    13.,
-                    p.ink,
-                )),
-        );
-        if self.server.advanced {
-            panel =
-                panel
+        col()
+            .flex_none()
+            .gap(px(8.))
+            .px(px(8.))
+            .child(medium(
+                format!("{} · {name}", if out { "发信" } else { "收信" }),
+                13.5,
+                p.ink,
+            ))
+            .child(
+                row()
+                    .items_stretch()
+                    .gap(px(10.))
+                    .flex_none()
                     .child(
-                        row()
-                            .gap(px(6.))
-                            .child(self.input(host, 34.))
-                            .child(div().flex_none().w(px(66.)).child(self.input(port, 34.))),
+                        self.dialog_field("服务器", self.dialog_input(host))
+                            .flex_1(),
                     )
-                    .child(row().gap(px(5.)).children(
-                        [Tls::Implicit, Tls::StartTls].into_iter().map(|t| {
-                            pill(
-                                format!("{name}-{}", t.name()),
-                                t.name(),
-                                t == ep.tls,
-                                Action::Tls(out, t),
-                                p,
-                                cx,
-                            )
-                        }),
-                    ))
                     .child(
-                        row()
-                            .gap(px(8.))
-                            .child(text("登录名", 12., p.muted).flex_none())
-                            .child(self.input(user, 33.)),
-                    );
-        } else {
-            let label = if ep.host.is_empty() {
-                "根据邮箱地址填写".to_owned()
-            } else {
-                format!("{} · {}", ep.host, ep.port)
-            };
-            panel = panel.child(text(label, 13., p.ink).truncate()).child(text(
-                ep.tls.name(),
-                12.,
-                p.muted,
-            ));
-        }
-        panel
+                        self.dialog_field("端口", self.dialog_input(port))
+                            .w(px(88.)),
+                    )
+                    .child(
+                        self.dialog_field(
+                            "加密方式",
+                            self.server_select(
+                                if out { "mx_out_tls" } else { "mx_in_tls" },
+                                ep.tls.name(),
+                                Action::SelectTls(out),
+                                cx,
+                            ),
+                        )
+                        .w(px(140.)),
+                    ),
+            )
+            .child(self.dialog_field("登录名", self.dialog_input(user)))
     }
-    pub(super) fn server_form(&self, cx: &mut Context<Self>) -> Div {
+
+    pub(super) fn server_form(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette();
         let f = &self.server;
         let cfg = self.read_server(cx);
+        let mut body = col()
+            .id("server-form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(16.))
+            .gap(px(11.))
+            .track_scroll(&f.scroll);
         if let Some((_, save)) = &f.pending {
-            return col()
-                .flex_none()
+            return body
                 .items_center()
-                .gap(px(15.))
-                .py(px(25.))
-                .child(icon("sync", 30., p.blue))
-                .child(medium(f.address.clone(), 16., p.ink))
+                .gap(px(10.))
+                .py(px(20.))
+                .child(icon("sync", 24., p.blue))
+                .child(medium(f.address.clone(), 14., p.ink))
                 .child(text(
                     if cfg.auth == Auth::Password {
                         "正在验证收信和发信服务器…"
                     } else {
                         "请在浏览器中完成授权，随后自动验证收发连接。"
                     },
-                    14.,
+                    13.,
                     p.muted,
                 ))
                 .child(text(
@@ -605,7 +729,7 @@ impl Mailbox {
                     } else {
                         "可关闭此面板。连接成功后会切换到该邮箱。"
                     },
-                    12.,
+                    11.5,
                     p.muted,
                 ));
         }
@@ -615,76 +739,49 @@ impl Mailbox {
         } else {
             cfg.provider.name()
         };
-        let mut body = col().w_full().flex_none().gap(px(11.));
-        body = body.child(
+        let hint = if cfg.provider == Provider::Google && cfg.auth == Auth::Password {
+            "使用 Google 生成的 16 位应用专用密码，请勿输入 Google 登录密码。"
+        } else if !known && !f.manual && !f.address.contains('@') {
+            "输入邮箱地址即可在本机识别服务商。企业邮箱可手动选择。"
+        } else {
+            cfg.provider.hint()
+        };
+        let address = if f.editing {
             row()
+                .h(px(32.))
                 .gap(px(8.))
-                .child(if f.editing {
-                    row()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(9.))
-                        .child(avatar(&f.address, 32.))
-                        .child(medium(f.address.clone(), 14., p.ink).truncate())
-                } else {
-                    self.input("mx_email", 40.)
-                })
+                .child(avatar(&f.address, 24.))
+                .child(medium(f.address.clone(), 13., p.ink).truncate())
+        } else {
+            self.dialog_input("mx_email")
+        };
+        let protocol = self
+            .server_select("protocol", cfg.receive.name(), Action::SelectProtocol, cx)
+            .tooltip(tooltip(if cfg.receive == Receive::Imap {
+                "同步文件夹、已读状态和星标"
+            } else {
+                "只收取邮件，保留服务器原件"
+            }));
+        body = body.child(
+            col()
+                .gap(px(11.))
+                .flex_none()
+                .child(text(hint, 12., p.faint).line_height(px(18.)))
+                .child(self.dialog_field("邮箱地址", address))
                 .child(
-                    click("provider", action(Action::Choose), cx)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_none()
-                        .px(px(13.))
+                    row()
                         .gap(px(10.))
-                        .w(px(165.))
-                        .h(px(39.))
-                        .bg(rgb(p.chip))
-                        .rounded(px(10.))
-                        .hover(move |d| d.bg(rgb(p.hover)))
-                        .child(medium(autolabel, 13., p.blue))
-                        .child(icon(if f.choosing { "up" } else { "chev" }, 15., p.blue)),
+                        .items_start()
+                        .child(
+                            self.dialog_field(
+                                "邮件服务商",
+                                self.server_select("provider", autolabel, Action::Choose, cx),
+                            )
+                            .w(px(230.)),
+                        )
+                        .child(self.dialog_field("收信协议", protocol).flex_1()),
                 ),
         );
-        if f.choosing {
-            let mut grid = col().flex_none().gap(px(5.)).child(
-                row()
-                    .justify_between()
-                    .child(text("选择企业邮箱或覆盖自动识别结果", 12., p.muted))
-                    .child(button(
-                        "恢复自动识别",
-                        action(Action::Provider(None)),
-                        p,
-                        cx,
-                    )),
-            );
-            let choices = Provider::ALL
-                .into_iter()
-                .filter(|p| {
-                    !matches!(p, Provider::Outlook | Provider::Microsoft365)
-                        || mail::microsoft_client_id().is_some()
-                })
-                .collect::<Vec<_>>();
-            for group in choices.chunks(4) {
-                let mut line = row().gap(px(5.));
-                for &provider in group {
-                    line = line.child(
-                        pill(
-                            provider.name(),
-                            provider.name(),
-                            cfg.provider == provider,
-                            Action::Provider(Some(provider)),
-                            p,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    );
-                }
-                grid = grid.child(line);
-            }
-            body = body.child(grid);
-        }
         if cfg.client_id.is_empty() {
             match cfg.auth {
                 Auth::Google => {
@@ -713,105 +810,7 @@ impl Mailbox {
                 Auth::Password => {}
             }
         }
-        let imap = cfg.receive == Receive::Imap;
-        let mut modes = row().gap(px(6.)).child(pill(
-            "imap",
-            "IMAP",
-            imap,
-            Action::Protocol(Receive::Imap),
-            p,
-            cx,
-        ));
-        if cfg.provider != Provider::Icloud {
-            modes = modes.child(pill(
-                "pop3",
-                "POP3",
-                !imap,
-                Action::Protocol(Receive::Pop3),
-                p,
-                cx,
-            ));
-        }
-        body = body
-            .child(
-                modes
-                    .child(
-                        text(
-                            if imap {
-                                "同步文件夹、已读状态和星标"
-                            } else {
-                                "只收取邮件，保留服务器原件"
-                            },
-                            12.,
-                            p.muted,
-                        )
-                        .ml(px(5.)),
-                    )
-                    .child(spacer())
-                    .child(button(
-                        if f.advanced {
-                            "收起设置"
-                        } else {
-                            "服务器设置"
-                        },
-                        action(Action::Advanced),
-                        p,
-                        cx,
-                    )),
-            )
-            .child(
-                row()
-                    .items_start()
-                    .flex_none()
-                    .gap(px(15.))
-                    .rounded(px(13.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .p(px(13.))
-                    .child(self.server_endpoint(false, &cfg, cx))
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(if f.advanced { 136. } else { 65. }))
-                            .bg(rgb(p.border)),
-                    )
-                    .child(self.server_endpoint(true, &cfg, cx)),
-            );
-        if f.advanced || cfg.separate_password || (cfg.append_sent && f.address.contains('@')) {
-            let line = row()
-                .flex_wrap()
-                .gap(px(14.))
-                .when(imap, |d| {
-                    d.child(check(
-                        "向已发送文件夹追加副本",
-                        cfg.append_sent,
-                        Action::Append,
-                        p,
-                        cx,
-                    ))
-                })
-                .when(cfg.auth == Auth::Password, |d| {
-                    d.child(check(
-                        "SMTP 使用独立密码",
-                        cfg.separate_password,
-                        Action::Separate,
-                        p,
-                        cx,
-                    ))
-                });
-            if imap || cfg.auth == Auth::Password {
-                body = body.child(line);
-            }
-        }
-        if self.needs_check(&cfg) && (!f.address.is_empty() || f.manual) {
-            body = body.child(check(
-                "我已核对收发服务器、端口和登录名",
-                f.confirmed,
-                Action::Confirm,
-                p,
-                cx,
-            ));
-        }
+        let mut auth = col().gap(px(8.)).flex_none();
         if cfg.provider == Provider::Google {
             let mut line = row()
                 .gap(px(9.))
@@ -848,11 +847,11 @@ impl Mailbox {
                     ));
                 }
             }
-            body = body.child(line);
+            auth = auth.child(line);
         }
         match cfg.auth {
             Auth::Microsoft => {
-                body = body.child(text(
+                auth = auth.child(text(
                     "连接时将在浏览器中打开 Microsoft 登录页。",
                     13.,
                     p.ink,
@@ -860,28 +859,76 @@ impl Mailbox {
             }
             Auth::Google => {}
             Auth::Password => {
-                body = body.child(self.field(
-                    if cfg.provider == Provider::Icloud || cfg.provider == Provider::Google {
-                        "专用密码"
-                    } else {
-                        "授权码或密码"
-                    },
-                    "mx_password",
-                    38.,
-                ));
+                auth = auth
+                    .child(self.dialog_field(
+                        if cfg.provider == Provider::Icloud || cfg.provider == Provider::Google {
+                            "专用密码"
+                        } else {
+                            "授权码或密码"
+                        },
+                        self.dialog_input("mx_password"),
+                    ))
+                    .child(check(
+                        "SMTP 使用独立密码",
+                        cfg.separate_password,
+                        Action::Separate,
+                        p,
+                        cx,
+                    ));
                 if cfg.separate_password {
-                    body = body.child(self.field("SMTP 密码", "mx_smtp_password", 38.));
+                    auth = auth.child(
+                        self.dialog_field("SMTP 密码", self.dialog_input("mx_smtp_password")),
+                    );
                 }
             }
         }
-        let hint = if cfg.provider == Provider::Google && cfg.auth == Auth::Password {
-            "使用 Google 生成的 16 位应用专用密码，请勿输入 Google 登录密码。"
-        } else if !known && !f.manual && !f.address.contains('@') {
-            "输入邮箱地址即可在本机识别服务商。企业邮箱可手动选择。"
-        } else {
-            cfg.provider.hint()
-        };
-        body = body.child(text(hint, 12.5, p.muted));
+        body = body.child(auth).child(
+            click("server-details", action(Action::Advanced), cx)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .mt(px(-4.))
+                .h(px(26.))
+                .flex_none()
+                .child(filled_icon(
+                    if f.advanced {
+                        "triangle-down"
+                    } else {
+                        "triangle-right"
+                    },
+                    10.,
+                    p.blue,
+                ))
+                .child(text("服务器设置", 13., p.blue).font_weight(FontWeight::MEDIUM)),
+        );
+        if f.advanced {
+            body = body
+                .child(self.server_endpoint(false, &cfg, cx).mt(px(2.)))
+                .child(self.server_endpoint(true, &cfg, cx));
+        }
+        if cfg.receive == Receive::Imap
+            && (f.advanced || cfg.separate_password || (cfg.append_sent && f.address.contains('@')))
+        {
+            body = body.child(
+                check(
+                    "向已发送文件夹追加副本",
+                    cfg.append_sent,
+                    Action::Append,
+                    p,
+                    cx,
+                )
+                .mx(px(8.)),
+            );
+        }
+        if self.needs_check(&cfg) && (!f.address.is_empty() || f.manual) {
+            body = body.child(check(
+                "我已核对收发服务器、端口和登录名",
+                f.confirmed,
+                Action::Confirm,
+                p,
+                cx,
+            ));
+        }
         if f.editing {
             body = body.child(text(
                 "修改配置需要重新登录。更换收信来源后会保留旧邮件，新来源将重新同步。",
@@ -895,41 +942,45 @@ impl Mailbox {
         let p = self.palette();
         let mut footer = col()
             .flex_none()
-            .gap(px(10.))
-            .px(px(22.))
-            .py(px(14.))
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(11.))
             .border_t_1()
             .border_color(rgb(p.border));
         if let Some((bad, message)) = &self.server.result {
             footer = footer.child(text(
                 message.clone(),
-                13.,
+                12.5,
                 if *bad { p.bad } else { p.positive },
             ));
         }
         let mut buttons = row()
-            .gap(px(7.))
-            .child(icon("local", 17., p.muted))
-            .child(text("凭据仅保存到本机钥匙串", 12., p.muted))
+            .gap(px(6.))
+            .child(icon("local", 15., p.muted))
+            .child(text("凭据仅保存到本机钥匙串", 11.5, p.muted))
             .child(spacer());
         let cfg = &self.server.cfg;
         if self.server.pending.is_some() {
             buttons = buttons.child(button("关闭面板", Act::Close, p, cx));
         } else if cfg.auth == Auth::Password || !cfg.client_id.is_empty() {
-            buttons = buttons.child(primary(
-                if self.server.editing {
-                    "保存更改"
-                } else {
-                    "连接邮箱"
-                },
-                action(Action::Submit),
-                cx,
-            ));
+            buttons = buttons
+                .child(button("取消", Act::Close, p, cx).px(px(12.)))
+                .child(primary(
+                    if self.server.editing {
+                        "保存更改"
+                    } else {
+                        "连接邮箱"
+                    },
+                    action(Action::Submit),
+                    p,
+                    cx,
+                ));
         } else {
             buttons = if cfg.auth == Auth::Google {
                 buttons.child(primary(
                     "使用应用专用密码",
                     action(Action::GooglePassword),
+                    p,
                     cx,
                 ))
             } else {

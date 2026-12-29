@@ -43,7 +43,7 @@ static OSStatus removeItem(CFDictionaryRef q) {
     return errSecSuccess;
 }
 
-static bool cancelled, confirmLink;
+static bool cancelled, confirmLink, reduceTransparency, increaseContrast;
 static void (^pendingPanel)(NSModalResponse);
 static void completePanel(void) {
     assert(pendingPanel);
@@ -56,6 +56,8 @@ static NSURL *opened;
 @property NSString *title, *nameFieldStringValue, *messageText, *informativeText;
 @property BOOL allowsMultipleSelection, canChooseDirectories;
 @property (class, readonly) Dialog *sharedWorkspace;
+@property (readonly) NSNotificationCenter *notificationCenter;
+@property (readonly) BOOL accessibilityDisplayShouldReduceTransparency, accessibilityDisplayShouldIncreaseContrast;
 @property (readonly) NSArray<NSURL *> *URLs;
 @property (readonly) NSURL *URL;
 @end
@@ -63,6 +65,9 @@ static NSURL *opened;
 +(instancetype)openPanel { return [self new]; }
 +(instancetype)savePanel { return [self new]; }
 +(Dialog *)sharedWorkspace { return [self new]; }
+-(NSNotificationCenter *)notificationCenter { return NSNotificationCenter.defaultCenter; }
+-(BOOL)accessibilityDisplayShouldReduceTransparency { return reduceTransparency; }
+-(BOOL)accessibilityDisplayShouldIncreaseContrast { return increaseContrast; }
 -(BOOL)openURL:(NSURL *)url { opened = url; return YES; }
 -(void)addButtonWithTitle:(NSString *)label { assert(label.length > 0); }
 -(void)beginWithCompletionHandler:(void (^)(NSModalResponse))completion {
@@ -240,11 +245,66 @@ static void links(void) {
     }
 }
 
+static void checkChrome(void) {
+    void *ptr = mg_chrome_create();
+    MGChrome *view = (__bridge MGChrome *)ptr;
+    assert(view && !view.superview);
+    view.frame = NSMakeRect(0,0,1280,820);
+    const float frames[] = {0,0,1280,820,288,14,633,46,982,16,122,42};
+    mg_chrome_update(ptr, frames, 24, false, 64);
+    [view layoutSubtreeIfNeeded];
+    assert(NSEqualRects(view.pane.frame, NSMakeRect(0,0,1280,820)));
+    assert(NSEqualRects(view.search.frame, NSMakeRect(288,14,633,46)));
+    assert(NSEqualRects(view.smart.frame, NSMakeRect(982,16,122,42)));
+    // No artwork or opaque material may sit between the window and its glass.
+    assert(view.subviews.firstObject == view.pane && !view.pane.hidden);
+    assert(view.subviews[1] == view.wash && NSEqualRects(view.wash.frame, view.bounds));
+    assert(view.wash.layer.cornerRadius == 24);
+    assert(view.search.superview.isFlipped && view.smart.superview == view.search.superview);
+    assert([view.appearance.name isEqual:NSAppearanceNameAqua]);
+    assert(CGColorGetAlpha(view.wash.layer.backgroundColor) < 1);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        assert([view.subviews.lastObject isKindOfClass:NSGlassEffectContainerView.class]);
+        assert(((NSGlassEffectView *)view.pane).cornerRadius == 24);
+        for (NSView *item in @[view.pane,view.search,view.smart]) {
+            assert([item isKindOfClass:NSGlassEffectView.class]);
+            NSGlassEffectView *glass = (NSGlassEffectView *)item;
+            assert(glass.style == NSGlassEffectViewStyleRegular);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+            if (@available(macOS 27.0, *)) assert(glass.effectIsInteractive == (item != view.pane));
+#endif
+        }
+    }
+#endif
+    const float collapsed[] = {0,0,880,560,123,9,557,46,708,12,40,40};
+    view.frame = NSMakeRect(0,0,880,560);
+    mg_chrome_update(ptr, collapsed, 0, true, 100);
+    assert(NSEqualRects(view.pane.frame, view.bounds));
+    assert(NSEqualRects(view.wash.frame, view.bounds) && view.wash.layer.cornerRadius == 0);
+    assert([view.appearance.name isEqual:NSAppearanceNameDarkAqua]);
+    assert(NSEqualRects(view.smart.frame, NSMakeRect(708,12,40,40)));
+    assert(!view.pane.hidden);
+    mg_chrome_update(ptr, collapsed, 0, true, 0);
+    assert(view.pane.hidden && CGColorGetAlpha(view.wash.layer.backgroundColor) == 1);
+    mg_chrome_update(ptr, collapsed, 0, true, 64);
+    assert(!view.pane.hidden && CGColorGetAlpha(view.wash.layer.backgroundColor) < 1);
+    for (int i = 0; i < 3; i++) {
+        reduceTransparency = i == 0;
+        increaseContrast = i == 1;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        assert((CGColorGetAlpha(view.wash.layer.backgroundColor) == 1) == (i != 2));
+        assert(view.pane.hidden == (i != 2));
+    }
+    mg_chrome_destroy(ptr);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        checkChrome();
         char *out = NULL;
         assert(mg_secret("bridge-test", "", &out, 0) == errSecItemNotFound);
         assert(mg_secret("bridge-test", "first", NULL, 1) == 0);

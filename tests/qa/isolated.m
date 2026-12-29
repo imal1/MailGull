@@ -8,9 +8,14 @@
 #define mg_save real_save
 #define mg_open_url real_open_url
 #define mg_html real_html
+#define mg_thread_create real_thread_create
+#define mg_thread_layout real_thread_layout
+#define mg_thread_update real_thread_update
+#define mg_thread_destroy real_thread_destroy
 #define mg_preview real_preview
 #define mg_http real_http
 #define mg_fetch real_fetch
+#define mg_fetch_image real_fetch_image
 #define mg_notify real_notify
 #define mg_cancel_notification real_cancel_notification
 #include "../../src/mac.m"
@@ -22,9 +27,14 @@
 #undef mg_save
 #undef mg_open_url
 #undef mg_html
+#undef mg_thread_create
+#undef mg_thread_layout
+#undef mg_thread_update
+#undef mg_thread_destroy
 #undef mg_preview
 #undef mg_http
 #undef mg_fetch
+#undef mg_fetch_image
 #undef mg_notify
 #undef mg_cancel_notification
 
@@ -88,6 +98,36 @@ void mg_html(const char *title, const char *html) {
     if (!isolated()) { real_html(title, html); return; }
     @autoreleasepool { record(@"qa-html", str(html)); }
 }
+static NSMutableArray<NSView *> *qaThreadStubs(void) {
+    static NSMutableArray *list = nil;
+    if (!list) list = [NSMutableArray array];
+    return list;
+}
+void *mg_thread_create(MGResourceHandler resFn, void *resCtx,
+                       MGActionCallback actFn, void *actCtx) {
+    if (!isolated()) return real_thread_create(resFn, resCtx, actFn, actCtx);
+    @autoreleasepool {
+        NSView *stub = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 720, 600)];
+        [qaThreadStubs() addObject:stub];
+        return (__bridge void *)stub;
+    }
+}
+void mg_thread_layout(void *view, float offset, float pad, float top, float radius) {
+    if (!isolated()) real_thread_layout(view, offset, pad, top, radius);
+}
+void mg_thread_update(void *view, const char *payloadJson, const char *remoteToken,
+                      const int64_t *msgIds, size_t msgCount) {
+    if (!isolated()) { real_thread_update(view, payloadJson, remoteToken, msgIds, msgCount); return; }
+    (void)remoteToken; (void)msgIds; (void)msgCount;
+    @autoreleasepool { record(@"qa-thread-json", str(payloadJson)); }
+}
+void mg_thread_destroy(void *view) {
+    if (!isolated()) { real_thread_destroy(view); return; }
+    @autoreleasepool {
+        NSView *stub = (__bridge NSView *)view;
+        [qaThreadStubs() removeObject:stub];
+    }
+}
 void mg_preview(const char *file) {
     if (!isolated()) { real_preview(file); return; }
     @autoreleasepool { record(@"qa-preview", str(file)); }
@@ -132,5 +172,10 @@ int mg_fetch(const char *url, const char *accept, const char *agent,
              Receiver receive, void *ctx, char **location, bool local) {
     if (!isolated() || local)
         return real_fetch(url, accept, agent, receive, ctx, location, local);
+    return respond("GET", url, "", receive, ctx);
+}
+int mg_fetch_image(const char *url, Receiver receive, void *ctx, char **location) {
+    if (!isolated()) return real_fetch_image(url, receive, ctx, location);
+    (void)location;
     return respond("GET", url, "", receive, ctx);
 }

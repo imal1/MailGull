@@ -134,10 +134,7 @@ pub fn run(
         settings.model_local_confirmed,
         "请先核实模型在本机推理且未开启远程回退"
     );
-    ensure!(
-        !settings.model.is_empty() && !settings.model.trim().to_lowercase().starts_with("group/"),
-        "请选择固定的本机模型，不能使用自动路由组"
-    );
+    ensure!(!settings.model.trim().is_empty(), "请填写模型名称");
     let url = endpoint(&settings.model_url, "chat/completions")?;
     let request = serde_json::to_vec(&payload(settings, task, text, sources))?;
     let mut acc = String::new();

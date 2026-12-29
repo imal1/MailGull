@@ -30,6 +30,25 @@ pub(super) fn forms(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     render(window, Some("accounts"), cx)?;
     choose(window, Action::New, cx)?;
     render(window, None, cx)?;
+    // Exercise the two anchored selectors in the 1280×820 connection sheet.
+    for (x, y, change_tls) in [(760., 251., false), (806., 474., true)] {
+        click_at(window, x, y, cx)?;
+        render(window, None, cx)?;
+        ensure!(window.update(cx, |app, _, _| app.server.options.is_some())?);
+        click_at(window, x, y + 67., cx)?;
+        render(window, None, cx)?;
+        window.update(cx, |app, _, cx| {
+            let cfg = app.read_server(cx);
+            ensure!(app.server.options.is_none() && cfg.receive == Receive::Pop3);
+            if change_tls {
+                ensure!(cfg.incoming.tls == Tls::StartTls && cfg.incoming.port == 110);
+            }
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    action(window, Act::Close, cx)?;
+    choose(window, Action::New, cx)?;
+    render(window, None, cx)?;
     edit(window, "mx_email", "liuyun@qq.com", cx)?;
     render(window, None, cx)?;
     handle.update(cx, |_, w, cx| {

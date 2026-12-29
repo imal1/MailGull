@@ -46,6 +46,31 @@ struct Record {
     line: String,
     data: Option<Vec<u8>>,
 }
+fn fetch_tokens(input: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+        } else if b == b'(' || b == b')' {
+            out.push(&input[i..i + 1]);
+            i += 1;
+        } else {
+            let start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] != b'('
+                && bytes[i] != b')'
+            {
+                i += 1;
+            }
+            out.push(&input[start..i]);
+        }
+    }
+    out
+}
 impl Record {
     fn words(&self) -> impl Iterator<Item = &str> {
         self.line.split_ascii_whitespace()
@@ -64,15 +89,14 @@ impl Record {
         let Some((_, fields)) = up.split_once('(') else {
             bail!("IMAP 邮件属性缺失")
         };
-        ensure!(fields.trim_end().ends_with(')'), "IMAP 邮件属性不完整");
+        let inner = fields
+            .trim_end()
+            .strip_suffix(')')
+            .context("IMAP 邮件属性不完整")?;
         let mut flags = None;
         let mut bytes = 0;
         let mut uid = None;
-        let mut items = fields
-            .trim_end()
-            .strip_suffix(')')
-            .unwrap()
-            .split_ascii_whitespace();
+        let mut items = fetch_tokens(inner).into_iter();
         while let Some(key) = items.next() {
             match key {
                 "UID" => {
@@ -90,13 +114,14 @@ impl Record {
                         .context("IMAP 邮件大小异常")?
                 }
                 "FLAGS" => {
+                    ensure!(items.next() == Some("("), "IMAP 标志不完整");
                     let mut values = BTreeSet::new();
                     loop {
                         let value = items.next().context("IMAP 标志不完整")?;
-                        values.insert(value.trim_matches(['(', ')']));
-                        if value.ends_with(')') {
+                        if value == ")" {
                             break;
                         }
+                        values.insert(value);
                     }
                     flags = Some(values)
                 }
@@ -328,6 +353,7 @@ pub(super) struct Imap {
     w: Wire,
     serial: u32,
     caps: BTreeSet<String>,
+    pub(super) netease: bool,
 }
 impl Imap {
     fn record(&mut self) -> Result<Record> {
@@ -460,6 +486,7 @@ impl Imap {
             w,
             serial: 0,
             caps: BTreeSet::new(),
+            netease: l.endpoint.netease(),
         };
         s.capability()?;
         let logged = if l.oauth() || s.caps.contains("AUTH=PLAIN") {
@@ -702,17 +729,58 @@ impl Imap {
             }
             result.clear();
         }
+        let mut expected = mailbox.count;
         self.command("UID FETCH 1:* (UID FLAGS RFC822.SIZE)", |r| {
+            let mut fields = r.words();
+            if fields.next() == Some("*")
+                && let Some(n) = fields.next().and_then(|v| v.parse::<u32>().ok())
+            {
+                match fields.next() {
+                    Some(kind) if kind.eq_ignore_ascii_case("EXISTS") => expected = n,
+                    Some(kind) if kind.eq_ignore_ascii_case("EXPUNGE") => {
+                        expected = expected.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
             if let Some(meta) = r.meta()? {
                 ensure!(result.len() < 2_000_000, "IMAP 邮件数量超过限制");
                 result.insert(meta.uid, meta);
             }
             Ok(())
         })?;
-        ensure!(
-            result.len() == mailbox.count as usize,
-            "IMAP 元数据不完整，保留上次同步记录"
-        );
+        if result.len() != expected as usize {
+            ensure!(
+                !result.is_empty() || self.netease,
+                "IMAP 元数据不完整（期望 {expected}，实际 0），保留上次同步记录"
+            );
+            let actual = self.search("ALL")?;
+            let missing: Vec<u32> = actual
+                .iter()
+                .copied()
+                .filter(|uid| !result.contains_key(uid))
+                .collect();
+            if !missing.is_empty() && missing.len() <= 64 {
+                let list = missing
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                self.command(&format!("UID FETCH {list} (UID FLAGS RFC822.SIZE)"), |r| {
+                    if let Some(meta) = r.meta()? {
+                        result.insert(meta.uid, meta);
+                    }
+                    Ok(())
+                })?;
+            }
+            result.retain(|uid, _| actual.contains(uid));
+            ensure!(
+                result.len() == actual.len(),
+                "IMAP 元数据不完整（期望 {}，实际 {}），保留上次同步记录",
+                actual.len(),
+                result.len()
+            );
+        }
         Ok(result)
     }
     pub fn bodies(

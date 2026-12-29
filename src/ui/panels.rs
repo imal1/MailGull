@@ -4,12 +4,14 @@ fn box_section(title: &'static str, p: Palette) -> Div {
     col()
         .w_full()
         .flex_none()
-        .gap(px(12.))
+        .gap(px(10.))
+        .bg(tint(p.sheet, if p.sheet == 0xffffff { 0.65 } else { 0.79 }))
         .border_1()
         .border_color(rgb(p.border))
-        .rounded(px(16.))
-        .p(px(20.))
-        .child(medium(title, 16., p.ink).mb(px(1.)))
+        .rounded(px(12.))
+        .px(px(16.))
+        .py(px(14.))
+        .child(medium(title, 14.5, p.ink).line_height(px(20.)))
 }
 fn row_button(
     id: impl Into<ElementId>,
@@ -21,11 +23,12 @@ fn row_button(
     click(id, action, cx)
         .flex()
         .items_center()
-        .h(px(34.))
-        .px(px(13.))
+        .h(px(28.))
+        .px(px(12.))
+        .bg(rgb(p.chip))
         .rounded_full()
         .hover(move |d| d.bg(rgb(p.hover)))
-        .child(medium(label, 13., p.blue))
+        .child(text(label, 12., p.on_chip).font_weight(FontWeight::MEDIUM))
 }
 impl Mailbox {
     pub(super) fn input(&self, key: &str, height: f32) -> Div {
@@ -34,8 +37,9 @@ impl Mailbox {
             .w_full()
             .min_w_0()
             .h(px(height))
-            .px(px(11.))
-            .rounded(px(9.))
+            .px(px(10.))
+            .text_size(px(13.))
+            .rounded(px(8.))
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.subtle))
@@ -45,10 +49,10 @@ impl Mailbox {
     pub(super) fn field(&self, title: &'static str, key: &str, height: f32) -> Div {
         let p = self.palette();
         row()
-            .gap(px(12.))
+            .gap(px(10.))
             .w_full()
             .flex_none()
-            .child(text(title, 13., p.muted).w(px(92.)).flex_none())
+            .child(text(title, 12.5, p.muted).w(px(82.)).flex_none())
             .child(self.input(key, height))
     }
     pub(super) fn toggle(
@@ -63,226 +67,542 @@ impl Mailbox {
             .flex()
             .items_center()
             .flex_none()
-            .gap(px(9.))
-            .py(px(4.))
-            .pr(px(10.))
-            .child(icon(
-                if yes { "checked" } else { "box" },
-                18.,
-                if yes { p.blue } else { p.faint },
-            ))
-            .child(text(label, 13., p.ink))
+            .gap(px(7.))
+            .py(px(2.))
+            .pr(px(8.))
+            .role(Role::CheckBox)
+            .aria_toggled(if yes { Toggled::True } else { Toggled::False })
+            .child(check_box(yes, false, p))
+            .child(text(label, 12.5, p.ink))
     }
     fn title_bar(&self, glyph: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        row()
-            .h(px(62.))
-            .px(px(20.))
-            .gap(px(13.))
+        let size = self.layout.title_size();
+        self.layout
+            .bar()
             .border_b_1()
             .border_color(rgb(p.border))
-            .flex_none()
-            .child(tool("return", "back", Act::Close, p, cx))
-            .child(icon(glyph, 20., p.blue))
-            .child(medium(title, 19., p.ink))
+            .bg(tint(p.sheet, 0.18))
+            .child(
+                tool("return", "back", Act::Close, p, cx)
+                    .when(self.layout.width <= 960., |d| d.size(px(26.))),
+            )
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(filled_icon(glyph, size * 1.1, p.blue))
+                    .child(medium(title, size, p.ink).line_height(px(22.))),
+            )
     }
-    pub(super) fn preferences(&self, cx: &mut Context<Self>) -> Div {
+    fn preference_switch(
+        &self,
+        label: &'static str,
+        key: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        click(key, Act::ToggleSetting(key), cx)
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(if enabled {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(28.))
+            .flex_none()
+            .child(text(label, 13., p.ink).line_height(px(19.)))
+            .child(
+                row()
+                    .w(px(36.))
+                    .h(px(20.))
+                    .rounded_full()
+                    .px(px(2.))
+                    .border_1()
+                    .border_color(rgb(if enabled { p.blue } else { p.outline }))
+                    .bg(rgb(if enabled { p.blue } else { p.chip }))
+                    .when(enabled, |d| d.justify_end())
+                    .child(
+                        div()
+                            .rounded_full()
+                            .size(px(if enabled { 15. } else { 13. }))
+                            .bg(rgb(if enabled { p.on_primary } else { p.outline })),
+                    ),
+            )
+    }
+    pub(super) fn glass_level(&self) -> u8 {
+        self.glass_drag
+            .or(self.settings.glass)
+            .unwrap_or(64)
+            .min(100)
+    }
+    fn glass_slider(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let level = self.glass_level();
+        let width = (self.layout.width * 0.22).min(196.).round();
+        let thumb = (width - 20.) * (level as f32 / 100.);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let value_at = {
+            let bounds = bounds.clone();
+            move |x: Pixels| {
+                let b = bounds.get();
+                let fraction =
+                    (f32::from(x - b.left()) - 9.) / (f32::from(b.size.width) - 18.).max(1.);
+                (fraction.clamp(0., 1.) * 100.).round() as u8
+            }
+        };
+        let down = value_at.clone();
+        let drag = value_at.clone();
+        let release =
+            move |app: &mut Self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>| {
+                if app.glass_drag.is_some() {
+                    app.perform(Act::Glass(value_at(e.position.x)), w, cx);
+                    cx.stop_propagation();
+                }
+            };
+        let track = row()
+            .relative()
+            .w_full()
+            .h(px(5.))
+            .rounded_full()
+            .bg(rgb(if self.settings.dark {
+                0x47474a
+            } else {
+                0xe6e6e6
+            }))
+            .child(
+                div()
+                    .h_full()
+                    .w(px(thumb + 9.))
+                    .rounded_full()
+                    .bg(rgb(if active { p.blue } else { 0xaaaaaa })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(thumb))
+                    .w(px(18.))
+                    .h(px(14.))
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(tint(p.outline, 0.18))
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(1.), rgba(0x00000012).into()).blur_radius(px(2.)),
+                    ]),
+            );
+        let slider = row()
+            .w(px(width))
+            .h(px(16.))
+            .px(px(1.))
+            .child(track)
+            .on_children_prepainted(move |items, _, _| {
+                if let Some(frame) = items.first() {
+                    bounds.set(*frame);
+                }
+            })
+            .id("glass")
+            .focusable()
+            .tab_stop(true)
+            .role(Role::Slider)
+            .aria_label("玻璃通透度")
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value(level.into())
+            .aria_numeric_value_step(1.)
+            .aria_value(format!("{level}%"))
+            .cursor_pointer()
+            .rounded_full()
+            .focus_visible(move |s| {
+                s.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), tint(p.focus, 0.7)).spread_radius(px(2.)),
+                ])
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                    app.glass_drag = Some(down(e.position.x));
+                    // Let GPUI give the slider keyboard focus on mouse-down.
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |app, e: &MouseMoveEvent, _, cx| {
+                if app.glass_drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
+                    app.glass_drag = Some(drag(e.position.x));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(release.clone()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+            .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
+                let n = app.glass_level();
+                let next = match e.keystroke.key.as_str() {
+                    "left" | "down" => n.saturating_sub(1),
+                    "right" | "up" => (n + 1).min(100),
+                    "home" => 0,
+                    "end" => 100,
+                    _ => return,
+                };
+                app.perform(Act::Glass(next), w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+            }));
+        row()
+            .h(px(28.))
+            .gap(px(8.))
+            .flex_none()
+            .child(text("玻璃通透度", 13., p.ink).line_height(px(19.)))
+            .child(spacer())
+            .child(slider)
+            .child(
+                text(format!("{level}%"), 12.5, p.ink)
+                    .w(px(32.))
+                    .text_right(),
+            )
+    }
+    pub(super) fn preferences(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let s = &self.settings;
-        let mut main = col()
-            .max_w(px(870.))
-            .w_full()
-            .gap(px(16.))
+        let page = if self.preference == Preference::Vacation && !self.gmail() {
+            Preference::Appearance
+        } else {
+            self.preference
+        };
+        let mut tabs = row()
             .flex_none()
-            .p(px(22.));
-        let account = box_section("邮箱与本机数据", p)
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(avatar(self.account(), 33.))
-                    .child(medium(
-                        match self.account() {
-                            LOCAL => "本地邮箱".into(),
-                            a => a.to_string(),
-                        },
-                        14.,
-                        p.ink,
-                    ))
-                    .child(spacer())
-                    .child(button("切换账号", Act::Toggle(Popup::Accounts), p, cx))
-                    .when_some(s.mail.as_ref(), |d, cfg| {
-                        d.child(badge(
-                            format!("{} + SMTP", cfg.receive.name()),
-                            p.blue,
-                            p.chip,
-                        ))
-                    })
-                    .when(self.remote(), |d| {
-                        d.child(
-                            button("断开连接", Act::Toggle(Popup::Disconnect), p, cx)
-                                .text_color(rgb(p.bad)),
-                        )
-                    }),
-            )
-            .when_some(s.mail.as_ref(), |d, cfg| {
-                d.child(
-                    row()
-                        .flex_wrap()
-                        .gap(px(5.))
-                        .child(
-                            text(
-                                format!(
-                                    "{} · {}　{}",
-                                    cfg.provider.name(),
-                                    cfg.incoming.host,
-                                    cfg.outgoing.host
-                                ),
-                                12.5,
-                                p.muted,
-                            )
-                            .truncate(),
-                        )
-                        .child(spacer())
-                        .child(
-                            button("服务器设置", Act::Server(account::Action::Edit), p, cx)
-                                .bg(rgb(p.chip)),
-                        ),
-                )
-            })
-            .child(text(
-                if s.mail.is_some() {
-                    "草稿、自定义标签和过滤器保存在本机。更改服务器或登录凭据时需要重新验证。"
-                } else {
-                    "邮件、搜索索引和排队任务保存在本机。"
-                },
-                12.5,
-                p.muted,
-            ))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(
-                        button("添加邮箱", Act::Server(account::Action::New), p, cx)
-                            .bg(rgb(p.chip)),
-                    )
-                    .when(oauth::google_client_id().is_some(), |d| {
-                        d.child(button("使用 Google 登录", Act::Login, p, cx))
-                    }),
-            )
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(button("导入 EML / MBOX", Act::Import, p, cx))
-                    .child(button("重建索引", Act::Rebuild, p, cx))
-                    .child(button("清除搜索历史", Act::ClearHistory, p, cx))
-                    .child(button("快捷键", Act::Toggle(Popup::Help), p, cx)),
+            .flex_wrap()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(7.))
+            .border_b_1()
+            .border_color(rgb(p.border));
+        for (item, title) in [
+            (Preference::Appearance, "外观与阅读"),
+            (Preference::Accounts, "邮箱账号"),
+            (Preference::Compose, "撰写与发送"),
+            (Preference::Model, "本机模型"),
+            (Preference::Filters, "过滤器"),
+            (Preference::Updates, "版本与更新"),
+            (Preference::Vacation, "外出自动回复"),
+        ] {
+            if item == Preference::Vacation && !self.gmail() {
+                continue;
+            }
+            let active = page == item;
+            let (bg, fg) = if active {
+                (p.blue, p.on_primary)
+            } else {
+                (p.chip, p.on_chip)
+            };
+            tabs = tabs.child(
+                click(title, Act::Preference(item), cx)
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(11.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(bg))
+                    .hover(move |d| d.bg(rgb(mix(bg, fg, 0.08))))
+                    .child(text(title, 12., fg).font_weight(FontWeight::MEDIUM)),
             );
-        let general = box_section("阅读与撰写", p)
+        }
+        let mut main = col()
+            .max_w(px(760.))
+            .w_full()
+            .gap(px(12.))
+            .flex_none()
+            .px(px(18.))
+            .pt(px(16.))
+            .pb(px(40.));
+        let appearance = box_section("外观与阅读", p)
+            .child(self.preference_switch("深色模式", "dark", s.dark, cx))
+            .child(self.preference_switch("紧凑列表", "dense", s.compact, cx))
+            .child(self.preference_switch("分栏阅读", "split", s.split, cx))
+            .child(self.glass_slider(w.is_window_active(), cx))
+            .child(self.preference_switch(
+                "默认阻止远程图片",
+                "block_remote",
+                s.block_remote_images,
+                cx,
+            ))
+            .child(self.preference_switch("桌面通知", "notify", s.notifications, cx))
             .child(
                 row()
-                    .flex_wrap()
-                    .gap(px(18.))
-                    .child(self.toggle("深色模式", "dark", s.dark, cx))
-                    .child(self.toggle("紧凑列表", "dense", s.compact, cx))
-                    .child(self.toggle("阅读窗格", "split", s.split, cx))
-                    .child(self.toggle("桌面通知", "notify", s.notifications, cx)),
+                    .justify_between()
+                    .child(text("快捷键与搜索", 13., p.ink))
+                    .child(row_button(
+                        "preferences-help",
+                        "查看快捷键",
+                        Act::Toggle(Popup::Help),
+                        p,
+                        cx,
+                    )),
             )
             .child(
                 row()
-                    .gap(px(12.))
-                    .child(text("撤销发送", 13., p.muted).w(px(92.)))
+                    .justify_between()
+                    .child(text("搜索记录", 13., p.ink))
+                    .child(row_button(
+                        "clear-history",
+                        "清除历史",
+                        Act::ClearHistory,
+                        p,
+                        cx,
+                    )),
+            );
+        let mut choices = col().flex_none();
+        for (index, id) in self.directory.accounts.iter().enumerate() {
+            let active = id == self.account();
+            let (glyph, name) = if id == LOCAL {
+                ("local", "本地邮箱")
+            } else {
+                ("account", id.as_str())
+            };
+            let action = if active {
+                Act::Toggle(Popup::Accounts)
+            } else {
+                Act::Switch(id.clone())
+            };
+            choices = choices.child(
+                overlay::option(
+                    ("settings-account", index),
+                    if active { "check" } else { glyph },
+                    name.to_owned(),
+                    action,
+                    p,
+                    cx,
+                )
+                .aria_selected(active)
+                .when(active, |d| {
+                    d.bg(rgb(p.selected)).tooltip(tooltip("切换账号"))
+                })
+                .child(spacer())
+                .when(id == LOCAL, |d| d.child(text("本地", 12., p.faint)))
+                .when(active && id != LOCAL, |d| {
+                    if let Some(cfg) = s.mail.as_ref() {
+                        d.child(
+                            text(format!("{} + SMTP", cfg.receive.name()), 12., p.faint)
+                                .flex_none(),
+                        )
+                    } else if self.gmail() {
+                        d.child(text("Gmail API", 12., p.faint))
+                    } else {
+                        d
+                    }
+                }),
+            );
+        }
+        let add_button = |id: &'static str, name: &'static str, action, cx: &mut Context<Self>| {
+            click(id, action, cx)
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap(px(5.))
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .bg(rgb(p.blue))
+                .hover(move |d| d.bg(rgb(mix(p.blue, p.on_primary, 0.07))))
+                .child(icon("plus", 14.5, p.on_primary))
+                .child(text(name, 12.5, p.on_primary).font_weight(FontWeight::MEDIUM))
+        };
+        let account = box_section("邮箱账号", p)
+            .child(choices)
+            .child(row().flex_wrap().gap(px(6.))
+                .child(add_button("settings-add","添加邮箱",Act::Server(account::Action::New),cx))
+                .when(oauth::google_client_id().is_some(), |d| {
+                    d.child(button("使用 Google 登录", Act::Login, p, cx))
+                })
+                .child(row_button("settings-import","导入 EML / MBOX",Act::Import,p,cx))
+                .when(s.mail.is_some(), |d| {
+                    d.child(row_button("server-edit","服务器设置",Act::Server(account::Action::Edit),p,cx))
+                })
+                .when(self.remote(), |d| d.child(button("断开连接",Act::Toggle(Popup::Disconnect),p,cx).text_color(rgb(p.bad))))
+            )
+            .child(row().gap(px(8.)).flex_wrap()
+                .child(text(if let Some(cfg) = &s.mail {
+                    format!("{} · {}　{}　草稿、自定义标签和过滤器保存在本机。更改服务器或登录凭据时需要重新验证。",cfg.provider.name(),cfg.incoming.host,cfg.outgoing.host)
+                } else { "邮件、搜索索引和排队任务保存在本机。".to_owned() },12.,p.faint)
+                    .line_height(px(19.)).flex_1().min_w_0())
+                .child(button("重建索引", Act::Rebuild,p,cx).h(px(24.)))
+            );
+        let field = |label: &'static str, input_h| {
+            let container = col().min_w_0().flex_none().gap(px(4.)).child(
+                text(label, 12.5, p.ink)
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(17.)),
+            );
+            let control = div()
+                .h(px(input_h))
+                .flex_none()
+                .px(px(10.))
+                .text_size(px(13.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(tint(p.ink, 0.095))
+                .bg(tint(p.sheet, 0.65));
+            (container, control)
+        };
+        let address = {
+            let (label, input) = field("我的地址", 32.);
+            if self.account() == LOCAL {
+                label.child(
+                    input
+                        .child(self.editors["identity"].clone())
+                        .id("settings-identity")
+                        .tooltip(tooltip("用于本地邮件的 from:me、to:me 和回复全部。")),
+                )
+            } else {
+                label.child(
+                    input
+                        .flex()
+                        .items_center()
+                        .child(text(self.account().to_owned(), 13., p.ink).truncate()),
+                )
+            }
+        };
+        let (signature, signature_box) = field("邮件签名", 96.);
+        let general = box_section("撰写与发送", p)
+            .child(address)
+            .child(
+                col()
+                    .gap(px(4.))
+                    .flex_none()
+                    .child(
+                        text("撤销发送", 12.5, p.ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(px(17.)),
+                    )
                     .child(
                         click("undo-period", Act::ToggleSetting("undo"), cx)
                             .flex()
                             .items_center()
-                            .px(px(13.))
-                            .h(px(34.))
-                            .gap(px(12.))
-                            .rounded(px(9.))
-                            .bg(rgb(p.chip))
-                            .child(medium(format!("{} 秒", self.undo_seconds), 13., p.blue))
-                            .child(icon("chev", 14., p.blue)),
-                    )
-                    .child(text("点击切换等待时长", 12., p.muted)),
+                            .justify_between()
+                            .px(px(10.))
+                            .h(px(30.))
+                            .rounded(px(8.))
+                            .bg(tint(p.sheet, 0.65))
+                            .border_1()
+                            .border_color(tint(p.ink, 0.095))
+                            .tooltip(tooltip("点击切换等待时长"))
+                            .child(text(format!("{} 秒", self.undo_seconds), 13., p.ink))
+                            .child(icon("chev", 13., p.ink)),
+                    ),
             )
-            .when(self.account() == LOCAL, |d| {
-                d.child(self.field("我的地址", "identity", 38.)).child(text(
-                    "用于本地邮件的 from:me、to:me 和回复全部。",
-                    12.,
-                    p.muted,
-                ))
-            })
-            .child(self.field("邮件签名", "signature", 85.));
+            .child(
+                signature.child(
+                    signature_box
+                        .py(px(8.))
+                        .child(self.editors["signature"].clone()),
+                ),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .child(primary("保存设置", Act::SaveConfig, p, cx)),
+            );
+        let (endpoint, endpoint_box) = field("服务地址", 32.);
+        let (model_name, name_box) = field("模型名称", 32.);
         let mut model = box_section("本机模型", p)
             .child(text(
                 "支持 OpenAI 兼容接口。仅允许回环地址。请确认所选服务在本机推理并且不会转发请求。",
-                12.5,
-                p.muted,
-            ))
-            .child(self.field("服务地址", "endpoint", 38.))
-            .child(self.field("模型名称", "model", 38.))
-            .child(self.field("访问密钥", "key", 38.))
-            .when(s.model_key_saved, |d| {
-                d.child(row().justify_end().child(
-                    button("删除已保存的密钥", Act::ForgetKey, p, cx).text_color(rgb(p.bad)),
-                ))
-            })
-            .child(self.field("翻译为", "translation", 38.))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(7.))
-                    .child(button("获取模型列表", Act::Models, p, cx).bg(rgb(p.chip)))
-                    .child(text("只读取模型列表，不包含邮件。", 12., p.muted)),
-            );
+                12., p.faint,
+            ).line_height(px(19.)))
+            .child(endpoint.child(endpoint_box.child(self.editors["endpoint"].clone())))
+            .child(model_name.child(name_box.child(self.editors["model"].clone())))
+            .child(row().child(row_button("model-load","获取模型列表",Act::Models,p,cx)
+                .tooltip(tooltip("只读取模型列表，不包含邮件。"))));
         if !self.models.is_empty() {
             let mut choices = col()
                 .id("model-list")
-                .max_h(px(210.))
+                .max_h(px(180.))
                 .overflow_y_scroll()
-                .gap(px(3.));
+                .gap(px(2.));
             for (i, name) in self.models.iter().enumerate() {
                 choices = choices.child(
                     click(("select-model", i), Act::PickModel(name.clone()), cx)
                         .flex()
                         .items_center()
-                        .h(px(33.))
-                        .px(px(9.))
-                        .rounded(px(8.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(6.))
                         .flex_none()
                         .hover(move |d| d.bg(rgb(p.hover)))
-                        .child(text(name.clone(), 13., p.blue).truncate()),
+                        .child(text(name.clone(), 12.5, p.blue).truncate()),
                 );
             }
             model = model.child(choices);
         }
         model = model
-            .child(self.toggle("流式显示生成内容", "stream", !s.disable_stream, cx))
-            .child(self.toggle(
-                "我已确认该模型仅本机推理，允许它处理所选邮件",
-                "local",
-                self.local_confirm,
+            .child(
+                self.toggle(
+                    "我已确认该模型仅本机推理，允许它处理所选邮件",
+                    "local",
+                    self.local_confirm,
+                    cx,
+                )
+                .h(px(24.)),
+            )
+            .when(self.model_more, |d| {
+                d.child(self.field("访问密钥", "key", 32.))
+                    .when(s.model_key_saved, |d| {
+                        d.child(
+                            row().justify_end().child(
+                                button("删除已保存的密钥", Act::ForgetKey, p, cx)
+                                    .text_color(rgb(p.bad)),
+                            ),
+                        )
+                    })
+                    .child(self.field("翻译为", "translation", 32.))
+                    .child(self.toggle("流式显示生成内容", "stream", !s.disable_stream, cx))
+            })
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        button(
+                            if self.model_more {
+                                "收起更多设置"
+                            } else {
+                                "更多设置"
+                            },
+                            Act::ToggleSetting("model-more"),
+                            p,
+                            cx,
+                        )
+                        .tooltip(tooltip("访问密钥、翻译语言和流式显示")),
+                    )
+                    .child(primary("保存设置", Act::SaveConfig, p, cx)),
+            );
+        let mut filters = box_section("过滤器", p)
+            .child(row().child(add_button(
+                "new-rule",
+                "新建过滤器",
+                Act::Toggle(Popup::RuleMatch),
                 cx,
-            ));
-        let mut filters = box_section("过滤器", p).child(
-            row()
-                .flex_wrap()
-                .gap(px(9.))
-                .child(button("新建过滤器", Act::Toggle(Popup::Rule), p, cx).bg(rgb(p.chip)))
-                .child(text(
+            )))
+            .child(
+                text(
                     if self.gmail() {
                         "规则同步到当前 Gmail 账号。"
                     } else if s.mail.is_some() {
                         "规则只在本机应用于新收信及导入的邮件。"
                     } else {
-                        "自动应用于新导入的本地邮件。"
+                        "规则应用于新导入的邮件。"
                     },
-                    12.,
-                    p.muted,
-                )),
-        );
+                    13.,
+                    p.faint,
+                )
+                .line_height(px(22.)),
+            );
         for rule in &s.filters {
             let labels = |v: &[String]| {
                 v.iter()
@@ -349,12 +669,27 @@ impl Mailbox {
             "检查 GitHub Release 最新发布包并自动校验安装。".into()
         };
         let updates = box_section("版本与更新", p)
+            .child(self.preference_switch(
+                "启动时自动检查更新",
+                "auto-update",
+                !s.disable_auto_update,
+                cx,
+            ))
             .child(
                 row()
-                    .flex_wrap()
-                    .gap(px(10.))
-                    .child(medium(format!("MailGull v{}", update::CURRENT), 14., p.ink))
-                    .child(badge(update::REPO, p.muted, p.chip))
+                    .gap(px(8.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(text("MailGull", 14., p.ink))
+                            .child(text(
+                                format!("v{} · {}", update::CURRENT, update::REPO),
+                                12.,
+                                p.faint,
+                            )),
+                    )
                     .when(!self.update.latest.is_empty(), |d| {
                         d.child(badge(
                             format!("最新 {}", self.update.latest),
@@ -365,13 +700,32 @@ impl Mailbox {
                             },
                             p.chip,
                         ))
-                    }),
+                    })
+                    .child(
+                        row_button(
+                            "check-version",
+                            if self.update.checking {
+                                "正在检查…"
+                            } else {
+                                "检查更新"
+                            },
+                            Act::CheckUpdate,
+                            p,
+                            cx,
+                        )
+                        .tooltip(tooltip("检查 GitHub Release 最新发布包并自动校验安装。")),
+                    ),
             )
-            .child(text(
-                status_text,
-                12.5,
-                if self.update.error { p.bad } else { p.muted },
-            ))
+            .when(
+                self.update.installing || self.update.checking || !self.update.note.is_empty(),
+                |d| {
+                    d.child(text(
+                        status_text,
+                        12.5,
+                        if self.update.error { p.bad } else { p.muted },
+                    ))
+                },
+            )
             .when_some(self.update.available.as_ref(), |d, rel| {
                 d.child(
                     col()
@@ -405,43 +759,23 @@ impl Mailbox {
                                         "下载并自动更新"
                                     },
                                     Act::InstallUpdate,
+                                    p,
                                     cx,
                                 ))
                                 .child(button("查看发布页", Act::OpenRelease, p, cx)),
                         ),
                 )
-            })
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(12.))
-                    .child(
-                        button(
-                            if self.update.checking {
-                                "正在检查…"
-                            } else {
-                                "检查更新"
-                            },
-                            Act::CheckUpdate,
-                            p,
-                            cx,
-                        )
-                        .bg(rgb(p.chip)),
-                    )
-                    .child(self.toggle(
-                        "启动时自动检查更新",
-                        "auto-update",
-                        !s.disable_auto_update,
-                        cx,
-                    )),
-            );
-        main = main
-            .child(account)
-            .child(general)
-            .child(model)
-            .child(filters)
-            .child(updates);
-        if self.gmail() {
+            });
+        main = match page {
+            Preference::Appearance => main.child(appearance),
+            Preference::Accounts => main.child(account),
+            Preference::Compose => main.child(general),
+            Preference::Model => main.child(model),
+            Preference::Filters => main.child(filters),
+            Preference::Updates => main.child(updates),
+            Preference::Vacation => main,
+        };
+        if page == Preference::Vacation {
             main = main.child(
                 box_section("外出自动回复", p)
                     .child(
@@ -473,13 +807,13 @@ impl Mailbox {
                                 },
                             ),
                     )
-                    .child(self.field("开始时间", "vac_start", 38.))
-                    .child(self.field("结束时间", "vac_end", 38.))
-                    .child(self.field("主题", "vacation_title", 38.))
-                    .child(self.field("自动回复", "vacation", 105.))
+                    .child(self.field("开始时间", "vac_start", 32.))
+                    .child(self.field("结束时间", "vac_end", 32.))
+                    .child(self.field("主题", "vacation_title", 32.))
+                    .child(self.field("自动回复", "vacation", 88.))
                     .child(
                         row()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .flex_wrap()
                             .child(button("应用到 Gmail", Act::Vacation, p, cx).bg(rgb(p.chip)))
                             .child(text(
@@ -492,14 +826,11 @@ impl Mailbox {
         }
         col()
             .size_full()
-            .child(
-                self.title_bar("settings", "设置", cx)
-                    .child(spacer())
-                    .child(primary("保存设置", Act::SaveConfig, cx)),
-            )
+            .child(self.title_bar("settings", "设置", cx).child(spacer()))
+            .child(tabs)
             .child(
                 col()
-                    .id("settings-body")
+                    .id(("settings-body", page as usize))
                     .items_center()
                     .flex_1()
                     .min_h_0()
@@ -508,6 +839,30 @@ impl Mailbox {
             )
     }
 
+    pub(super) fn empty_records(
+        &self,
+        glyph: &'static str,
+        title: &'static str,
+        description: &'static str,
+    ) -> Div {
+        let p = self.palette();
+        col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .flex_none()
+            .min_h(px((self.layout.height * 0.42).min(360.)))
+            .pt(px(24.))
+            .pb(px(32.))
+            .px(px(16.))
+            .child(icon(
+                glyph,
+                32.,
+                if self.settings.dark { p.blue } else { 0x0066cc },
+            ))
+            .child(medium(title, 16., p.ink).line_height(px(22.)))
+            .child(text(description, 13., p.muted).line_height(px(20.)))
+    }
     pub(super) fn saved(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let drafts = self.screen == Screen::Drafts;
@@ -515,79 +870,97 @@ impl Mailbox {
             .id(if drafts { "saved-drafts" } else { "queued" })
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .py(px(11.))
-            .px(px(23.));
+            .overflow_y_scroll();
         if drafts {
-            for d in &self.drafts {
-                list = list
-                    .child(
-                        click(format!("draft-{}", d.id), Act::OpenDraft(d.id.clone()), cx)
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(15.))
-                            .h(px(71.))
-                            .px(px(12.))
-                            .rounded(px(10.))
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(badge("草稿", p.bad, p.chip))
-                            .child(
-                                text(
-                                    if d.to.is_empty() {
-                                        "未填收件人".to_string()
-                                    } else {
-                                        d.to.clone()
-                                    },
-                                    13.,
-                                    p.muted,
-                                )
-                                .w(px(145.))
-                                .truncate(),
-                            )
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .child(
-                                        medium(
-                                            if d.subject.is_empty() {
-                                                "（无主题）".to_string()
-                                            } else {
-                                                d.subject.clone()
-                                            },
-                                            14.,
-                                            p.ink,
-                                        )
-                                        .truncate(),
+            for (i, d) in self.drafts.iter().enumerate() {
+                let to = if d.to.is_empty() {
+                    "尚未填写收件人"
+                } else {
+                    &d.to
+                };
+                list = list.child(
+                    click(format!("draft-{}", d.id), Act::OpenDraft(d.id.clone()), cx)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(12.))
+                        .h(px(54.))
+                        .px(px(16.))
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .hover(move |d| d.bg(tint(p.icons, 0.055)))
+                        .child(icon("draft", 17., p.ink))
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.5))
+                                .child(
+                                    medium(
+                                        if d.subject.is_empty() {
+                                            "（无主题）".to_string()
+                                        } else {
+                                            d.subject.clone()
+                                        },
+                                        13.5,
+                                        p.ink,
                                     )
-                                    .child(text(compact(&d.body, 90), 12., p.muted).truncate()),
+                                    .line_height(px(18.))
+                                    .truncate(),
+                                )
+                                .child(
+                                    text(format!("{to} · {}", compact(&d.body, 48)), 12., p.faint)
+                                        .line_height(px(16.))
+                                        .truncate(),
+                                ),
+                        )
+                        .when(!d.files.is_empty(), |d| {
+                            d.child(icon("paperclip", 14.5, p.faint))
+                        })
+                        .child(
+                            text(
+                                time_label(d.updated, true)
+                                    .trim_start_matches(
+                                        &chrono::Local::now().format("%Y年").to_string(),
+                                    )
+                                    .to_owned(),
+                                11.5,
+                                p.faint,
                             )
-                            .when(!d.files.is_empty(), |d| {
-                                d.child(icon("paperclip", 16., p.faint))
-                            })
-                            .child(text(time_label(d.updated, false), 12., p.muted)),
-                    )
-                    .child(divider(p));
+                            .flex_none(),
+                        )
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .flex_none()
+                                .child(row_button(
+                                    ("edit-draft", i),
+                                    "继续编辑",
+                                    Act::OpenDraft(d.id.clone()),
+                                    p,
+                                    cx,
+                                ))
+                                .child(tool(
+                                    ("delete-draft", i),
+                                    "trash",
+                                    Act::ConfirmDiscard(d.id.clone()),
+                                    p,
+                                    cx,
+                                )),
+                        ),
+                );
             }
         } else {
-            list = list.child(
-                text(
-                    "定时邮件由这台 Mac 投递。休眠或退出期间到期的邮件，在恢复运行后处理。",
-                    13.,
-                    p.muted,
-                )
-                .py(px(12.)),
-            );
             for issue in &self.sync_issues {
                 let failed = issue.status == "failed";
                 list = list
                     .child(
                         row()
                             .gap(px(12.))
+                            .px(px(16.))
                             .flex_none()
-                            .py(px(12.))
+                            .py(px(10.))
+                            .child(icon("queue", 17., p.ink))
                             .child(badge(
                                 if failed {
                                     "同步失败"
@@ -601,11 +974,11 @@ impl Mailbox {
                                 col()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(4.))
+                                    .gap(px(2.))
                                     .child(
                                         medium(
                                             format!("{}  {}", issue.subject, issue.to),
-                                            14.,
+                                            13.5,
                                             p.ink,
                                         )
                                         .truncate(),
@@ -622,7 +995,7 @@ impl Mailbox {
                                 ))
                             })
                             .when(!failed, |d| {
-                                d.child(text(time_label(issue.due, true), 12., p.muted))
+                                d.child(text(time_label(issue.due, true), 11.5, p.muted))
                             })
                             .when(
                                 self.settings.mail.is_some() && issue.status != "running",
@@ -651,21 +1024,23 @@ impl Mailbox {
                 };
                 let mut line = row()
                     .gap(px(12.))
+                    .px(px(16.))
                     .flex_none()
-                    .py(px(13.))
+                    .py(px(10.))
+                    .child(icon("queue", 17., p.ink))
                     .child(badge(status, tint, p.chip))
                     .child(
                         col()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(4.))
-                            .child(medium(q.subject.clone(), 14., p.ink).truncate())
-                            .child(text(q.to.clone(), 13., p.muted).truncate())
+                            .gap(px(2.))
+                            .child(medium(q.subject.clone(), 13.5, p.ink).truncate())
+                            .child(text(q.to.clone(), 12., p.muted).truncate())
                             .when(!q.error.is_empty(), |d| {
                                 d.child(text(q.error.clone(), 12., p.bad))
                             }),
                     )
-                    .child(text(time_label(q.due, true), 12., p.muted));
+                    .child(text(time_label(q.due, true), 11.5, p.muted));
                 if q.status == "verify" {
                     line = line.child(row_button(
                         ("verify", q.id as u64),
@@ -701,28 +1076,29 @@ impl Mailbox {
         } else {
             self.queue.is_empty() && self.sync_issues.is_empty()
         } {
+            list = list.child(if drafts {
+                self.empty_records("draft", "暂无草稿", "撰写的邮件会自动保存到这里。")
+            } else {
+                self.empty_records(
+                    "queue",
+                    "发件箱为空",
+                    "定时邮件和待处理的同步任务会显示在这里。",
+                )
+            });
+        } else if !drafts {
             list = list.child(
-                col()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(15.))
-                    .child(icon(if drafts { "draft" } else { "sent" }, 40., p.faint))
-                    .child(text(
-                        if drafts {
-                            "本机没有未完成的草稿"
-                        } else {
-                            "没有等待投递的邮件"
-                        },
-                        15.,
-                        p.muted,
-                    ))
-                    .child(button("写一封邮件", Act::Compose, p, cx)),
+                text(
+                    "定时邮件由这台 Mac 投递。休眠或退出期间到期的邮件，在恢复运行后处理。",
+                    12.,
+                    p.muted,
+                )
+                .px(px(16.))
+                .py(px(10.)),
             );
         }
         let mut header = self
             .title_bar(
-                if drafts { "draft" } else { "sent" },
+                if drafts { "draft" } else { "queue" },
                 if drafts { "草稿" } else { "发件箱" },
                 cx,
             )
@@ -739,70 +1115,97 @@ impl Mailbox {
                 cx,
             ));
         }
+        header = if drafts {
+            header.child(
+                click("write-now", Act::Compose, cx)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .bg(rgb(p.blue))
+                    .rounded_full()
+                    .hover(move |d| d.bg(rgb(mix(p.blue, p.on_primary, 0.07))))
+                    .child(icon("write", 14., p.on_primary))
+                    .child(text("写邮件", 12.5, p.on_primary).font_weight(FontWeight::MEDIUM)),
+            )
+        } else {
+            header.child(tool("refresh-queue", "sync", Act::Refresh, p, cx))
+        };
         col().size_full().child(header).child(list)
     }
     pub(super) fn subscription_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let header = self
-            .title_bar("mail", "订阅管理", cx)
-            .child(badge(
-                format!("{} 个发件人", self.subscriptions.len()),
-                p.muted,
-                p.chip,
-            ))
-            .child(spacer())
-            .child(button(
-                "查看全部订阅邮件",
-                Act::ChooseQuery("has:subscription".into()),
-                p,
-                cx,
-            ));
-        let mut list=col().id("subscriptions").overflow_y_scroll().flex_1().min_h_0().p(px(22.)).gap(px(6.))
-            .child(text("按订阅邮件数量排序，退订方式取自最新一封邮件。不会自动访问外部网站或发送邮件。",13.,p.muted).mb(px(15.)));
+        let header = self.title_bar("mail", "订阅管理", cx).child(spacer());
+        let mut list = col()
+            .id("subscriptions")
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0();
         if self.subscriptions.is_empty() {
-            list = list.child(text("这个邮箱还没有包含退订信息的邮件。", 14., p.muted).mt(px(23.)));
+            list = list.child(self.empty_records(
+                "mail",
+                "没有订阅邮件",
+                "收到带退订选项的邮件后，发件人会显示在这里。",
+            ));
         }
         for (i, sub) in self.subscriptions.iter().enumerate() {
             let term = format!("from:{} has:subscription", sub.address);
-            let sender = col()
+            let sender = click(("sub-open", i), Act::OpenMsg(sub.id), cx)
                 .min_w_0()
                 .flex_1()
-                .gap(px(5.))
-                .child(medium(display_name(&sub.sender).to_owned(), 14., p.ink).truncate())
-                .child(text(sub.address.clone(), 12., p.muted).truncate());
-            list = list
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .tooltip(tooltip(format!(
+                    "最新邮件 · {} · 共 {} 封",
+                    time_label(sub.ts, true),
+                    sub.count
+                )))
                 .child(
-                    row()
-                        .gap(px(13.))
-                        .py(px(10.))
-                        .flex_none()
-                        .child(avatar(&sub.sender, 37.))
-                        .child(sender)
-                        .child(text(time_label(sub.ts, false), 12., p.muted))
-                        .child(
-                            click(("sub-count", i), Act::ChooseQuery(term), cx)
-                                .p(px(8.))
-                                .child(badge(format!("{} 封", sub.count), p.blue, p.chip)),
-                        )
-                        .child(row_button(
-                            ("sub-open", i),
-                            "最新邮件",
-                            Act::OpenMsg(sub.id),
-                            p,
-                            cx,
-                        ))
-                        .child(
-                            row_button(
-                                ("sub-unsub", i),
-                                "退订方式",
-                                Act::ManageSubscription(sub.id),
-                                p,
-                                cx,
-                            )
-                            .bg(rgb(p.subtle)),
-                        ),
+                    medium(display_name(&sub.sender).to_owned(), 13.5, p.ink)
+                        .line_height(px(18.))
+                        .truncate(),
                 )
-                .child(divider(p));
+                .child(
+                    text(sub.address.clone(), 12., p.faint)
+                        .line_height(px(16.))
+                        .truncate(),
+                );
+            list = list.child(
+                row()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .h(px(54.))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .flex_none()
+                    .child(self.sender_avatar(&sub.sender, 28.))
+                    .child(sender)
+                    .child(
+                        click(("sub-count", i), Act::ChooseQuery(term), cx)
+                            .px(px(9.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(text("查看邮件", 12., p.blue).font_weight(FontWeight::MEDIUM)),
+                    )
+                    .child(row_button(
+                        ("sub-unsub", i),
+                        "退订",
+                        Act::ManageSubscription(sub.id),
+                        p,
+                        cx,
+                    )),
+            );
+        }
+        if !self.subscriptions.is_empty() {
+            list = list.child(row().px(px(16.)).py(px(10.)).gap(px(10.)).flex_none()
+                .child(text(format!("共 {} 个发件人。按订阅数量排序，点击发件人查看最新邮件。退订前会请你确认。",self.subscriptions.len()),12.,p.muted).flex_1())
+                .child(button("查看全部订阅邮件",Act::ChooseQuery("has:subscription".into()),p,cx)));
         }
         col().size_full().child(header).child(list)
     }
@@ -812,22 +1215,41 @@ impl Mailbox {
             .id("assistant-inbox")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p(px(23.))
-            .gap(px(13.));
+            .overflow_y_scroll();
         let mut title = self.title_bar("spark", "AI Inbox", cx).child(spacer());
         if !self.settings.model_local_confirmed {
-            main=main.child(col().flex_1().items_center().justify_center().gap(px(16.)).child(icon("spark",36.,p.accent))
-                .child(medium("用本机模型整理收件箱",20.,p.ink))
-                .child(text("从最近的邮件中整理待办与主题动态。请先在设置中确认模型不会将邮件转发到云端。",13.,p.muted))
-                .child(primary("配置本机模型",Act::Screen(Screen::Settings),cx)));
+            main = main.p_0().child(
+                self.empty_records(
+                    "spark",
+                    "本机模型尚未启用",
+                    "启用后可以根据收件箱邮件整理待办。",
+                )
+                .pb(px(24.))
+                .child(row_button(
+                    "configure-model",
+                    "本机模型设置",
+                    Act::Preference(Preference::Model),
+                    p,
+                    cx,
+                )),
+            );
         } else {
-            title = title.child(button("重新整理", Act::Ask(Assist::Inbox), p, cx));
+            title = title.child(tool(
+                "refresh-inbox-ai",
+                "refresh",
+                Act::Ask(Assist::Inbox),
+                p,
+                cx,
+            ));
             if self.ai.loading || self.ai.error {
-                main = main.child(self.answer(cx));
+                main = main.child(self.answer(cx).m(px(12.)));
             }
             if !self.ai.loading && !self.ai.error && self.ai.items.is_empty() {
-                main = main.child(text("最近的邮件里没有可提取的事项。", 14., p.muted));
+                main = main.p_0().child(self.empty_records(
+                    "spark",
+                    "暂无待办",
+                    "可整理的收件箱邮件会显示在这里。",
+                ));
             }
             for todo in [true, false] {
                 let mut items = self
@@ -840,51 +1262,81 @@ impl Mailbox {
                     continue;
                 }
                 items.sort_by_key(|i| (self.done.contains(&i.id), i.priority));
-                let mut block = box_section(if todo { "优先处理" } else { "主题动态" }, p);
+                let mut block = col().flex_none().child(
+                    text(
+                        if todo {
+                            "本机模型 · 优先处理"
+                        } else {
+                            "本机模型 · 主题动态"
+                        },
+                        12.,
+                        p.faint,
+                    )
+                    .px(px(16.))
+                    .py(px(8.))
+                    .line_height(px(18.))
+                    .flex_none(),
+                );
                 for item in items {
                     let done = self.done.contains(&item.id) && todo;
+                    let status = if done {
+                        "已完成 · 恢复待办"
+                    } else if item.priority == 1 {
+                        "优先 · 标记为完成"
+                    } else {
+                        "待办 · 标记为完成"
+                    };
                     block = block.child(
                         row()
-                            .gap(px(13.))
-                            .py(px(6.))
+                            .gap(px(12.))
+                            .px(px(16.))
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(rgb(p.border))
                             .flex_none()
                             .when(todo, |d| {
-                                d.child(tool(
-                                    ("done", item.id as u64),
-                                    if done { "checked" } else { "box" },
-                                    Act::Done(item.id),
-                                    p,
-                                    cx,
-                                ))
+                                d.child(
+                                    click(("done", item.id as u64), Act::Done(item.id), cx)
+                                        .role(Role::CheckBox)
+                                        .aria_label(format!("{} · {status}", item.title))
+                                        .aria_toggled(if done {
+                                            Toggled::True
+                                        } else {
+                                            Toggled::False
+                                        })
+                                        .tooltip(tooltip(status))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .size(px(15.))
+                                        .rounded(px(3.5))
+                                        .hover(move |d| d.bg(rgb(p.hover)))
+                                        .child(check_box(done, false, p)),
+                                )
                             })
                             .child(
                                 col()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(5.))
-                                    .child(medium(
-                                        item.title.clone(),
-                                        14.,
-                                        if done { p.faint } else { p.ink },
-                                    ))
-                                    .child(text(item.detail.clone(), 13., p.muted)),
+                                    .gap(px(1.5))
+                                    .child(
+                                        medium(
+                                            item.title.clone(),
+                                            13.5,
+                                            if done { p.faint } else { p.ink },
+                                        )
+                                        .line_height(px(18.))
+                                        .when(done, |d| d.line_through()),
+                                    )
+                                    .child(
+                                        text(item.detail.clone(), 12., p.faint)
+                                            .line_height(px(17.)),
+                                    ),
                             )
-                            .when(todo, |d| {
-                                d.child(badge(
-                                    if done {
-                                        "已完成"
-                                    } else if item.priority == 1 {
-                                        "优先"
-                                    } else {
-                                        "待办"
-                                    },
-                                    if done { p.positive } else { p.accent },
-                                    p.chip,
-                                ))
-                            })
                             .child(row_button(
                                 format!("go-{todo}-{}", item.id),
-                                "查看原件",
+                                "查看邮件",
                                 Act::OpenMsg(item.id),
                                 p,
                                 cx,
@@ -894,6 +1346,13 @@ impl Mailbox {
                 main = main.child(block);
             }
         }
+        title = title.child(tool(
+            "model-settings",
+            "settings",
+            Act::Preference(Preference::Model),
+            p,
+            cx,
+        ));
         col().size_full().child(title).child(main)
     }
 }
