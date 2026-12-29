@@ -184,7 +184,10 @@ pub fn parse(raw: &[u8]) -> Result<Message> {
             cid,
         });
     }
-    let subject = parsed.subject().unwrap_or_default().to_string();
+    let subject = parsed
+        .subject()
+        .map(|s| compact(s, usize::MAX))
+        .unwrap_or_default();
     let mut cards = cards::extract(&html, &subject, &text);
     let from = names(parsed.from());
     cards.extend(events);

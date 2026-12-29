@@ -159,10 +159,11 @@ impl Mailbox {
                 area = area.child(divider(p));
             }
             for (i, r) in messages.iter().enumerate() {
-                let subject = if r.subject.is_empty() {
+                let clean_subject = compact(&r.subject, 200);
+                let subject = if clean_subject.is_empty() {
                     "（无主题）"
                 } else {
-                    &r.subject
+                    clean_subject.as_str()
                 };
                 let unread = r.has(UNREAD);
                 area = area.child(
@@ -178,7 +179,7 @@ impl Mailbox {
                         .hover(move |d| d.bg(rgb(p.hover)))
                         .child(icon("mail", 15., p.muted))
                         .child(
-                            text(display_name(&r.sender).to_string(), 12.5, p.ink)
+                            text(compact(display_name(&r.sender), 80), 12.5, p.ink)
                                 .w(px(if self.narrow { 68. } else { 96. }))
                                 .flex_none()
                                 .truncate()
