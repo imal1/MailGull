@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+mod category;
+
 // User edits take priority over optional post-import index maintenance.
 static USER_ACTIVITY: AtomicU64 = AtomicU64::new(0);
 pub fn foreground_activity() {
@@ -95,6 +97,7 @@ impl Store {
         {
             db.rebuild_index()?;
         }
+        db.backfill_inbox_categories()?;
         Ok(db)
     }
     pub fn get(&self, k: &str) -> Result<Option<String>> {
@@ -386,6 +389,11 @@ impl Store {
         if snooze > 0 || labels.iter().any(|tag| tag == "MUTED") {
             labels.retain(|tag| tag != "INBOX");
         }
+        if category::eligible(&m.uid, &labels)
+            && let Some(tag) = category::infer(&m.from, &m.subject, &m.headers)
+        {
+            labels.push(tag.into());
+        }
         let flags =
             m.metadata_flags() | bits::labels(&labels) | if snooze > 0 { bits::SNOOZED } else { 0 };
         let files = m
@@ -585,6 +593,13 @@ impl Store {
                     Delta::default()
                 };
                 delta.apply(&mut updated);
+                // An IMAP move can reuse a message first seen outside the inbox.
+                if flags & bits::INBOX == 0
+                    && category::eligible(&uid, &updated)
+                    && let Some(tag) = db.cached_category(id)?
+                {
+                    updated.push(tag.into());
+                }
                 let new_star = if updated.iter().any(|s| s == "STARRED") {
                     delta.star.unwrap_or(star)
                 } else {
