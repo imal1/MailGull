@@ -218,7 +218,8 @@ fn pop_uidl_survives_renumbering_uses_filters_and_keeps_local_copies() -> Result
                 p.say("+OK\r\n1 key-b\r\n2 key-c\r\n.");
                 p.expect("RETR 2");
                 p.say("+OK");
-                p.raw(mail(3).replace("\r\n.line", "\r\n..line").as_bytes());
+                let update = format!("Auto-Submitted: auto-generated\r\n{}", mail(3));
+                p.raw(update.replace("\r\n.line", "\r\n..line").as_bytes());
                 p.say(".");
             }
             _ => {
@@ -244,6 +245,10 @@ fn pop_uidl_survives_renumbering_uses_filters_and_keeps_local_copies() -> Result
     h.join().unwrap();
     let ids = Index::load(&db)?.matching_ids(&db, "is:starred 发票")?;
     assert_eq!(ids.len(), 3);
+    assert_eq!(
+        Index::load(&db)?.matching_ids(&db, "in:inbox category:updates is:starred")?,
+        [3]
+    );
     assert!(db.message(ids[0])?.text.contains(".line test"));
     assert!(db.ids("SELECT id FROM work", [])?.is_empty());
     Ok(())

@@ -29,7 +29,8 @@ fn condstore_changed_flags_replay_uidvalidity_and_interrupted_deletions() -> Res
             0 => {
                 p.select_box("INBOX", 2, 1, 5);
                 p.imap(ALL,"* 1 FETCH (UID 11 FLAGS () RFC822.SIZE 400)\r\n* 2 FETCH (UID 12 RFC822.SIZE 241 FLAGS (\\Seen))");
-                let (a, b) = (mail(1), mail(2));
+                let a = format!("List-Post: <mailto:team@example.test>\r\n{}", mail(1));
+                let b = mail(2);
                 p.imap("UID FETCH 12,11 (UID FLAGS BODY.PEEK[])",&format!(
                     "* 1 FETCH (UID 11 FLAGS () BODY[] {{{}}}\r\n{a})\r\n* 2 FETCH (BODY[] {{{}}}\r\n{b} UID 12 FLAGS (\\Seen))",a.len(),b.len()));
             }
@@ -76,10 +77,12 @@ fn condstore_changed_flags_replay_uidvalidity_and_interrupted_deletions() -> Res
     let mut ix = Index::load(&db)?;
     let ids = ix.matching_ids(&db, "in:inbox is:unread 发票")?;
     assert_eq!(ids.len(), 1);
+    assert_eq!(ix.matching_ids(&db, "in:inbox category:forums")?, ids);
     db.modify(&ids, &Delta::new(&["local:keep"], &[]), false)?;
     assert_eq!(sync::run(&db, &c, |_| true)?.checked, 0);
     assert_eq!(sync::run(&db, &c, |_| true)?.added, 1);
     assert_eq!(ix.matching_ids(&db, "is:starred is:read")?, ids);
+    assert_eq!(ix.matching_ids(&db, "category:forums is:read")?, ids);
     assert!(db.message(ids[0])?.labels.contains(&"local:keep".into()));
     assert!(
         ix.matching_ids(&db, "rfc822msgid:m2@example.test")?

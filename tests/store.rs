@@ -147,6 +147,217 @@ fn muted_new_mail_and_category_removal() -> Result<()> {
 }
 
 #[test]
+fn protocol_inbox_categories_are_exclusive_and_survive_flag_changes() -> Result<()> {
+    use mailgull::search::Index;
+    let db = Store::memory()?;
+    let mut index = Index::load(&db)?;
+    for (uid, from, subject, headers) in [
+        ("imap:1", "alice@example.test", "周五开会", ""),
+        (
+            "imap:2",
+            "news@e.linkedin.com",
+            "有人关注了你",
+            "List-Unsubscribe: <mailto:leave@example.test>\r\n",
+        ),
+        (
+            "pop:3",
+            "shop@example.test",
+            "本周优惠",
+            "List-Unsubscribe: <https://example.test/out>\r\n",
+        ),
+        (
+            "imap:4",
+            "no-reply@example.test",
+            "您的登录验证码",
+            "List-Unsubscribe: <mailto:leave@example.test>\r\n",
+        ),
+        (
+            "pop:5",
+            "team@example.test",
+            "Re: Discussion",
+            "List-Post: <mailto:team@example.test>\r\nList-Unsubscribe: <mailto:leave@example.test>\r\n",
+        ),
+    ] {
+        let raw = format!("From: {from}\r\nSubject: {subject}\r\n{headers}\r\nBody");
+        let mut m = mailgull::mime::parse(raw.as_bytes())?;
+        m.uid = uid.into();
+        db.upsert(&m)?;
+    }
+    let tabs = ["primary", "social", "promotions", "updates", "forums"];
+    for (i, tab) in tabs.iter().enumerate() {
+        let query = format!("in:inbox is:unread category:{tab}");
+        assert_eq!(index.matching_ids(&db, &query)?, [i as i64 + 1], "{tab}");
+    }
+    db.modify(&[2], &Delta::new(&["STARRED"], &["UNREAD"]), true)?;
+    assert_eq!(
+        index.matching_ids(&db, "category:social is:read is:starred")?,
+        [2]
+    );
+    assert_eq!(
+        db.ids("SELECT mail FROM tags WHERE tag='category_social'", [])?,
+        [2]
+    );
+    assert!(
+        db.ids("SELECT id FROM work WHERE data LIKE '%CATEGORY_%'", [])?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn protocol_categories_respect_existing_labels_and_other_sources() -> Result<()> {
+    let db = Store::memory()?;
+    for (uid, extra, expected) in [
+        ("imap:personal", "CATEGORY_PERSONAL", bits::PERSONAL),
+        ("pop:explicit", "CATEGORY_UPDATES", bits::UPDATES),
+        ("gmail-id", "", 0),
+        ("local:import", "", 0),
+        ("imap:draft", "DRAFT", 0),
+        ("imap:sent", "SENT", 0),
+        ("imap:spam", "SPAM", 0),
+    ] {
+        let mut m = mail(uid);
+        m.from = "news@linkedin.com".into();
+        if !extra.is_empty() {
+            m.labels.push(extra.into());
+        }
+        let id = db.upsert(&m)?;
+        assert_eq!(
+            db.message(id)?.flags() & (bits::PERSONAL | bits::CATEGORIES),
+            expected,
+            "{uid}"
+        );
+    }
+    let mut m = mail("imap:archive");
+    m.labels.clear();
+    m.headers
+        .insert("list-post".into(), "<mailto:group@example.test>".into());
+    let id = db.upsert(&m)?;
+    assert!(!db.message(id)?.has(bits::CATEGORIES));
+    db.modify(&[id], &Delta::new(&["INBOX"], &[]), false)?;
+    assert!(db.message(id)?.has(bits::FORUMS));
+    Ok(())
+}
+
+#[test]
+fn inbox_category_hints_distinguish_replies_notices_and_broadcasts() -> Result<()> {
+    let db = Store::memory()?;
+    for (from, subject, header, expected) in [
+        ("alice@notlinkedin.com", "周报", "", 0),
+        ("alice@example.test", "回复：限时优惠", "", 0),
+        (
+            "alice@example.test",
+            "登录验证码",
+            "In-Reply-To: <id@example.test>\r\n",
+            0,
+        ),
+        (
+            "alice@example.test",
+            "讨论",
+            "X-Gmail-Labels: Spam,Category Social\r\n",
+            0,
+        ),
+        (
+            "notify@mail.linkedin.com",
+            "Security Alert",
+            "",
+            bits::UPDATES,
+        ),
+        ("no-reply@example.test", "构建完成", "", bits::UPDATES),
+        (
+            "no-reply@example.test",
+            "有人关注了你的作品",
+            "",
+            bits::SOCIAL,
+        ),
+        ("shop@example.test", "限时优惠", "", bits::PROMO),
+        (
+            "news@example.test",
+            "本周通讯",
+            "List-Post: NO\r\nList-Id: <news.example.test>\r\nPrecedence: bulk\r\n",
+            bits::PROMO,
+        ),
+        (
+            "team@example.test",
+            "Re: 讨论",
+            "List-Id: <team.example.test>\r\n",
+            bits::FORUMS,
+        ),
+    ] {
+        let raw = format!("From: {from}\r\nSubject: {subject}\r\n{header}\r\nBody");
+        let mut m = mailgull::mime::parse(raw.as_bytes())?;
+        m.uid = format!("imap:{}", m.uid);
+        let id = db.upsert(&m)?;
+        assert_eq!(
+            db.message(id)?.flags() & (bits::CATEGORIES | bits::HIDDEN),
+            expected,
+            "{subject}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cached_protocol_inbox_is_categorized_once_without_syncing() -> Result<()> {
+    use mailgull::search::Index;
+    let dir = std::env::temp_dir().join(unique());
+    let path = dir.join("mail.sqlite");
+    {
+        let db = Store::open(&path)?;
+        for (uid, extra) in [
+            ("imap:old", "local:keep"),
+            ("pop:old", "IMPORTANT"),
+            ("imap:explicit", "CATEGORY_PERSONAL"),
+            ("gmail-id", "IMPORTANT"),
+        ] {
+            let mut m = mail(uid);
+            m.labels.extend(["STARRED".into(), extra.into()]);
+            m.star = 3;
+            m.headers
+                .insert("list-post".into(), "<mailto:group@example.test>".into());
+            db.upsert(&m)?;
+        }
+        // Simulate the previous cache, which has headers but no inferred tags.
+        db.modify(&[1, 2], &Delta::new(&[], &["CATEGORY_FORUMS"]), false)?;
+        db.conn.execute_batch(
+            "DELETE FROM kv WHERE key='inbox_categories';
+             CREATE TRIGGER interrupted BEFORE UPDATE ON mail WHEN old.id=2
+             BEGIN SELECT RAISE(ABORT,'interrupted backfill'); END;",
+        )?;
+        assert!(Store::open(&path).is_err());
+        assert!(db.get("inbox_categories")?.is_none());
+        assert!(!db.message(1)?.has(bits::FORUMS));
+        db.conn.execute_batch("DROP TRIGGER interrupted")?;
+    }
+    let db = Store::open(&path)?;
+    let mut index = Index::load(&db)?;
+    assert_eq!(
+        index.matching_ids(&db, "in:inbox is:unread category:forums")?,
+        [1, 2]
+    );
+    assert_eq!(
+        index.matching_ids(&db, "in:inbox is:unread category:primary")?,
+        [3, 4]
+    );
+    assert_eq!(
+        db.ids("SELECT mail FROM tags WHERE tag='category_forums'", [])?,
+        [1, 2]
+    );
+    assert!(db.message(1)?.labels.contains(&"local:keep".into()));
+    assert_eq!(db.message(1)?.star, 3);
+    assert_eq!(db.attachment(1, 0)?, [1, 2]);
+    assert!(db.ids("SELECT id FROM work", [])?.is_empty());
+    db.integrity()?;
+    db.modify(&[1], &Delta::new(&[], &["CATEGORY_FORUMS"]), false)?;
+    drop(db);
+    let db = Store::open(&path)?;
+    assert!(!db.message(1)?.has(bits::FORUMS));
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn attachment_export_never_follows_existing_link() -> Result<()> {
     use std::{
         fs,
