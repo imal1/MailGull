@@ -138,4 +138,4 @@ header:X-Project:MailGull in:anywhere
 
 [开发与构建](docs/DEVELOPMENT.md) · [验收记录](docs/VALIDATION.md) · [发布页](https://github.com/imal1/MailGull/releases)
 
-第三方许可声明随应用提供，位于 `MailGull.app/Contents/Resources/ThirdPartyNotices.txt`。
+MailGull 的原创代码采用 [MITNC-1.1（No Capture）](LICENSE)。第三方许可声明随应用提供，位于 `MailGull.app/Contents/Resources/ThirdPartyNotices.txt`。
