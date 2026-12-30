@@ -299,12 +299,42 @@ static void checkChrome(void) {
     mg_chrome_destroy(ptr);
 }
 
+static void menuCommand(void *context, int tag) {
+    *(int *)context = tag;
+}
+
+static void checkMenuBar(void) {
+    int command = 0;
+    void *ptr = mg_menu_create(menuCommand, &command);
+    MGMenuBar *bar = (__bridge MGMenuBar *)ptr;
+    assert(bar && bar.item.button.image.isTemplate && bar.item.button.image.TIFFRepresentation.length);
+    NSMenu *menu = bar.item.menu;
+    mg_menu_update(ptr, "", "收件箱 0 封未读 · 本地邮箱", false, false);
+    assert(bar.item.button.imagePosition == NSImageOnly && !bar.item.button.title.length);
+    assert([bar.summary.title containsString:@"本地邮箱"] && bar.outbox.hidden && bar.refresh.enabled);
+    mg_menu_update(ptr, "99+ ↻", "收件箱 104 封未读 · 同步中", true, false);
+    assert(bar.item.button.imagePosition == NSImageLeading && [bar.item.button.title isEqual:@"99+ ↻"]);
+    assert([bar.item.button.toolTip containsString:@"104 封未读"] && !bar.refresh.enabled);
+    mg_menu_update(ptr, "3 !", "收件箱 3 封未读 · 同步暂停", false, true);
+    assert(bar.refresh.enabled && !bar.outbox.hidden);
+    assert([bar.item.button.accessibilityLabel containsString:@"发件箱"]);
+    for (int tag = 1; tag <= 6; ++tag) {
+        NSMenuItem *entry = [menu itemWithTag:tag];
+        assert(entry && entry.enabled && entry.target == bar);
+        [menu performActionForItemAtIndex:[menu indexOfItem:entry]];
+        assert(command == tag);
+    }
+    mg_menu_destroy(ptr);
+    assert(!bar.item.menu && !bar.send);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         assert(argc == 3);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         checkChrome();
+        checkMenuBar();
         char *out = NULL;
         assert(mg_secret("bridge-test", "", &out, 0) == errSecItemNotFound);
         assert(mg_secret("bridge-test", "first", NULL, 1) == 0);

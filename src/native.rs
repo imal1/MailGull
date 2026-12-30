@@ -83,6 +83,18 @@ unsafe extern "C" {
     fn mg_startup_error(s: *const c_char);
     fn mg_preview(path: *const c_char);
     fn mg_badge(count: i32);
+    fn mg_menu_create(
+        send: unsafe extern "C" fn(*mut c_void, i32),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn mg_menu_update(
+        bar: *mut c_void,
+        title: *const c_char,
+        summary: *const c_char,
+        syncing: bool,
+        attention: bool,
+    );
+    fn mg_menu_destroy(bar: *mut c_void);
     fn mg_notify(title: *const c_char, body: *const c_char, identifier: *const c_char, wait: f64);
     fn mg_cancel_notification(identifier: *const c_char);
     fn mg_ical_time(value: *const c_char, zone: *const c_char) -> i64;
@@ -204,6 +216,70 @@ pub fn preview(file: &Path) {
 pub fn badge(count: usize) {
     unsafe { mg_badge(count.min(i32::MAX as usize) as i32) }
 }
+
+pub enum MenuAction {
+    Open,
+    Compose,
+    Refresh,
+    Outbox,
+    Settings,
+    Quit,
+}
+
+pub struct MenuBar {
+    item: NonNull<c_void>,
+    _sender: Box<async_channel::Sender<MenuAction>>,
+}
+
+impl MenuBar {
+    pub fn create() -> Result<(Self, async_channel::Receiver<MenuAction>)> {
+        unsafe extern "C" fn choose(ctx: *mut c_void, tag: i32) {
+            let action = match tag {
+                1 => MenuAction::Open,
+                2 => MenuAction::Compose,
+                3 => MenuAction::Refresh,
+                4 => MenuAction::Outbox,
+                5 => MenuAction::Settings,
+                6 => MenuAction::Quit,
+                _ => return,
+            };
+            // AppKit calls on the main thread. Drop disconnects it before freeing the sender.
+            let sender = unsafe { &*ctx.cast::<async_channel::Sender<MenuAction>>() };
+            let _ = sender.try_send(action);
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let mut sender = Box::new(tx);
+        let item =
+            NonNull::new(unsafe { mg_menu_create(choose, ptr::from_mut(sender.as_mut()).cast()) })
+                .ok_or_else(|| anyhow::anyhow!("无法创建菜单栏图标，已保留程序坞图标"))?;
+        Ok((
+            Self {
+                item,
+                _sender: sender,
+            },
+            rx,
+        ))
+    }
+
+    pub fn update(&self, title: &str, summary: &str, syncing: bool, attention: bool) {
+        unsafe {
+            mg_menu_update(
+                self.item.as_ptr(),
+                c(title).as_ptr(),
+                c(summary).as_ptr(),
+                syncing,
+                attention,
+            )
+        }
+    }
+}
+
+impl Drop for MenuBar {
+    fn drop(&mut self) {
+        unsafe { mg_menu_destroy(self.item.as_ptr()) }
+    }
+}
+
 pub fn ical_time(value: &str, zone: &str) -> Option<i64> {
     let ts = unsafe { mg_ical_time(c(value).as_ptr(), c(zone).as_ptr()) };
     (ts != i64::MIN).then_some(ts)

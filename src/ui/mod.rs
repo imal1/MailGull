@@ -1,7 +1,9 @@
 use crate::{
     editor::{Edited, Editor},
     icons::{filled_icon, icon},
-    runtime::{self, Directory, Event, Jobs, LOCAL, Searcher, Sender, Workers},
+    runtime::{
+        self, Directory, Event, IconLocation, Jobs, LOCAL, Searcher, Sender, SyncState, Workers,
+    },
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{prelude::*, *};
@@ -32,6 +34,7 @@ mod actions;
 pub(crate) mod bench;
 mod compose;
 mod layout;
+mod menu_bar;
 mod overlay;
 mod panels;
 #[cfg(feature = "ui-tests")]
@@ -92,6 +95,7 @@ enum Act {
     Tab(usize),
     Screen(Screen),
     Preference(Preference),
+    IconLocation(IconLocation),
     Toggle(Popup),
     Close,
     Search,
@@ -263,6 +267,7 @@ pub struct Mailbox {
     #[cfg(feature = "ui-tests")]
     signal: Option<async_channel::Sender<()>>,
     directory: Directory,
+    menu_bar: Option<native::MenuBar>,
     db: Store,
     settings: Settings,
     searcher: Searcher,
@@ -390,6 +395,10 @@ pub(crate) struct Startup {
     auto_update: bool,
 }
 impl Startup {
+    pub(crate) fn menu_only(&self) -> bool {
+        self.dir.icons == IconLocation::MenuBar
+    }
+
     pub fn load() -> Result<Self> {
         let dir = Directory::load().context("无法读取账号目录，原文件已保留")?;
         Self::open(dir, true)
@@ -487,6 +496,7 @@ impl Mailbox {
             #[cfg(feature = "ui-tests")]
             signal: None,
             directory: dir,
+            menu_bar: None,
             db,
             root,
             searcher: Searcher::new(db_path.clone(), name, tx.clone()),
@@ -622,10 +632,11 @@ impl Mailbox {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |app, cx| {
-                if app.dirty
-                    && let Err(e) = app.persist_draft(cx)
-                {
-                    app.toast(&e.to_string(), true, None, cx);
+                if !app.can_close(cx) {
+                    return false;
+                }
+                if app.menu_bar.is_some() {
+                    cx.hide();
                     return false;
                 }
                 true
@@ -897,6 +908,7 @@ impl Mailbox {
             return Ok(());
         }
         native::badge(self.unread);
+        self.update_menu_bar();
         Ok(())
     }
     fn toast(&mut self, message: &str, bad: bool, undo: Option<i64>, cx: &mut Context<Self>) {
@@ -929,6 +941,18 @@ impl Mailbox {
         cx.notify();
     }
     fn receive(&mut self, account: String, event: Event, cx: &mut Context<Self>) {
+        // Retain the latest sync state for a mailbox even while a different one is active.
+        let sync = match &event {
+            Event::Syncing => Some(SyncState::Syncing),
+            Event::Synced(_) => Some(SyncState::Synced),
+            Event::SyncFailed { .. } => Some(SyncState::Paused),
+            _ => None,
+        };
+        if let Some(sync) = sync
+            && let Some(jobs) = self.workers.get_mut(&account)
+        {
+            jobs.sync = sync;
+        }
         if account != self.account()
             && !matches!(
                 event,
@@ -1050,6 +1074,16 @@ impl Mailbox {
                 if let Err(e) = self.refresh_labels() {
                     self.toast(&e.to_string(), true, None, cx);
                 }
+            }
+            Event::Syncing => return self.update_menu_bar(),
+            Event::SyncFailed { reason, retrying } => {
+                self.status = if retrying {
+                    format!("同步暂停 · {reason}")
+                } else {
+                    self.toast(&reason, true, None, cx);
+                    reason
+                };
+                self.update_menu_bar();
             }
             Event::Status(v) => self.status = v,
             Event::Error(e) => {

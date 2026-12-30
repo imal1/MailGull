@@ -108,11 +108,20 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let platform = gpui_platform::application().with_assets(icons::Icons);
-    let (sender, incoming) = async_channel::unbounded::<Vec<String>>();
-    if !qa && !perf && !smoke {
+    let interactive = !qa && !perf && !smoke;
+    let mut platform = gpui_platform::application().with_assets(icons::Icons);
+    if interactive && startup.menu_only() {
+        // On macOS this applies the accessory policy before AppKit registers with the Dock.
+        platform = platform.with_windowing(WindowingRequest::Headless);
+    }
+    let (sender, incoming) = async_channel::unbounded();
+    if interactive {
+        let reopen = sender.clone();
+        platform.on_reopen(move |_| {
+            let _ = reopen.try_send(None);
+        });
         platform.on_open_urls(move |urls| {
-            let _ = sender.try_send(urls);
+            let _ = sender.try_send(Some(urls));
         });
     }
     platform.run(move |cx: &mut App| {
@@ -173,7 +182,15 @@ fn main() {
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| ui::Mailbox::new(window, cx, startup)),
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut app = ui::Mailbox::new(window, cx, startup);
+                    if interactive {
+                        app.install_menu_bar(window, cx);
+                    }
+                    app
+                })
+            },
         );
         #[cfg(feature = "ui-tests")]
         if qa || offscreen {
@@ -196,7 +213,13 @@ fn main() {
             };
             while let Ok(urls) = incoming.recv().await {
                 if window
-                    .update(cx, |app, w, cx| app.open_urls(urls, w, cx))
+                    .update(cx, |app, w, cx| {
+                        cx.activate(true);
+                        w.activate_window();
+                        if let Some(urls) = urls {
+                            app.open_urls(urls, w, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;

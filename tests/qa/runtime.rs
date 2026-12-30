@@ -33,6 +33,10 @@ fn isolated_account_directory() -> Result<()> {
     let empty = Directory::load()?;
     assert_eq!(empty.active, LOCAL);
     assert_eq!(empty.accounts, [LOCAL]);
+    assert!(empty.icons == IconLocation::Both && !empty.menu_status);
+    fs::write(&path, br#"{"active":"local","accounts":["local"]}"#)?;
+    let legacy = Directory::load()?;
+    assert!(legacy.icons == IconLocation::Both && !legacy.menu_status);
     crate::ui::Startup::load()?;
     let local = open_account(LOCAL)?;
     assert!(local.ids("SELECT id FROM mail", [])?.is_empty());
@@ -45,6 +49,7 @@ fn isolated_account_directory() -> Result<()> {
         Directory {
             active: old.clone(),
             accounts: vec![old.clone(), name.into()],
+            ..Directory::default()
         }
         .save()?;
         let directory = Directory::load()?;
@@ -59,11 +64,14 @@ fn isolated_account_directory() -> Result<()> {
     Directory {
         active: name.into(),
         accounts: vec![name.into(), RETIRED_ACCOUNT.into(), LOCAL.into()],
+        icons: IconLocation::MenuBar,
+        menu_status: true,
     }
     .save()?;
     let real = Directory::load()?;
     assert_eq!(real.active, name);
     assert_eq!(real.accounts, [name, LOCAL]);
+    assert!(real.icons == IconLocation::MenuBar && real.menu_status);
     real.save()?;
     assert!(!fs::read_to_string(&path)?.contains(RETIRED_ACCOUNT));
     let wrong = open_account(name)?;
@@ -91,11 +99,23 @@ fn worker_failures(name: &str, local: &Store) -> Result<()> {
         }
     };
     let jobs = Jobs::start(name.into(), tx.clone());
+    let mut stopped = false;
     for _ in 0..2 {
         let (account, event) = next()?;
         assert_eq!(account, name);
-        assert!(matches!(event,Event::Error(e) if e.contains("本地缓存不匹配")));
+        match event {
+            Event::SyncFailed {
+                reason,
+                retrying: false,
+            } => {
+                assert!(!stopped && reason.contains("本地缓存不匹配"));
+                stopped = true;
+            }
+            Event::Error(e) => assert!(e.contains("本地缓存不匹配")),
+            other => panic!("unexpected worker result {other:?}"),
+        }
     }
+    assert!(stopped);
     drop(jobs);
     let invalid = base().join("not-a-database.sqlite");
     fs::write(&invalid, b"not SQLite")?;

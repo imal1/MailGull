@@ -23,10 +23,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconLocation {
+    Dock,
+    MenuBar,
+    #[default]
+    #[serde(other)]
+    Both,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Directory {
     pub active: String,
     pub accounts: Vec<String>,
+    #[serde(default)]
+    pub icons: IconLocation,
+    #[serde(default)]
+    pub menu_status: bool,
 }
 const RETIRED_ACCOUNT: &str = "demo@mailgull.test";
 pub const LOCAL: &str = "local";
@@ -37,6 +51,7 @@ impl Directory {
             return Ok(Self {
                 active: LOCAL.into(),
                 accounts: vec![LOCAL.into()],
+                ..Self::default()
             });
         }
         let mut d: Self = serde_json::from_slice(&std::fs::read(path)?)?;
@@ -82,6 +97,11 @@ pub enum Event {
     Changed,
     Status(String),
     Error(String),
+    Syncing,
+    SyncFailed {
+        reason: String,
+        retrying: bool,
+    },
     Synced(usize),
     Candidates(Vec<String>),
     Chunk(u64, String),
@@ -227,7 +247,16 @@ impl Drop for Searcher {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncState {
+    Connecting,
+    Syncing,
+    Synced,
+    Paused,
+}
+
 pub struct Jobs {
+    pub sync: SyncState,
     stop: Arc<AtomicBool>,
     wake: mpsc::Sender<()>,
     credentials: Arc<AtomicU64>,
@@ -273,6 +302,7 @@ impl Jobs {
                             last_prefs = 0;
                         }
                         let profile = db.settings()?;
+                        report(&tx, &account, Event::Syncing);
                         if profile.mail.is_none()
                             && now() - last_prefs >= 900
                             && gmail::load_preferences(&db, &mut api).is_ok()
@@ -351,7 +381,14 @@ impl Jobs {
                                 }
                             }
                             Err(e) => {
-                                report(&tx, &account, Event::Status(format!("同步暂停 · {e:#}")));
+                                report(
+                                    &tx,
+                                    &account,
+                                    Event::SyncFailed {
+                                        reason: format!("{e:#}"),
+                                        retrying: true,
+                                    },
+                                );
                                 wait = 120;
                             }
                         }
@@ -366,7 +403,14 @@ impl Jobs {
                     Ok(())
                 };
                 if let Err(e) = run() {
-                    report(&tx, &account, Event::Error(e.to_string()));
+                    report(
+                        &tx,
+                        &account,
+                        Event::SyncFailed {
+                            reason: e.to_string(),
+                            retrying: false,
+                        },
+                    );
                 }
             });
         }
@@ -486,6 +530,7 @@ impl Jobs {
             }
         });
         Self {
+            sync: SyncState::Connecting,
             stop,
             wake,
             credentials,
