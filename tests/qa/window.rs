@@ -6,6 +6,7 @@ fn startup() -> Startup {
         dir: Directory {
             active: LOCAL.into(),
             accounts: vec![LOCAL.into()],
+            ..Directory::default()
         },
         db: Store::memory().unwrap(),
         db_path: ":memory:".into(),
@@ -303,6 +304,108 @@ fn tooltip_renders_in_the_test_window() -> Result<()> {
     Ok(())
 }
 
+fn check_menu_bar(home: &std::path::Path) -> Result<()> {
+    unsafe extern "C" {
+        fn qa_menu_choose(tag: i32) -> bool;
+    }
+    let unavailable = home.join("qa-menu-unavailable");
+    std::fs::write(&unavailable, [])?;
+    let mut context = TestAppContext::single();
+    let view = context.add_window(|w, cx| {
+        let mut app = Mailbox::new(w, cx, startup());
+        app.perf = None;
+        app.directory.icons = IconLocation::MenuBar;
+        app.install_menu_bar(w, cx);
+        assert!(app.menu_bar.is_none() && app.directory.icons == IconLocation::Dock);
+        assert!(app.banner.take().is_some_and(|b| b.bad));
+        let _ = app.preferences(cx);
+        app
+    });
+    std::fs::remove_file(unavailable)?;
+    let choose = |tag, cx: &mut TestAppContext| {
+        assert!(unsafe { qa_menu_choose(tag) });
+        cx.run_until_parked();
+    };
+    let title = || std::fs::read_to_string(home.join("qa-menu-title")).unwrap();
+    view.update(&mut context, |a, w, cx| {
+        a.perform(Act::IconLocation(IconLocation::Both), w, cx);
+        assert!(a.menu_bar.is_some() && title().is_empty());
+        a.unread = 5;
+        a.perform(Act::ToggleSetting("menu-status"), w, cx);
+        assert_eq!(title(), "5");
+        a.perform(Act::IconLocation(IconLocation::MenuBar), w, cx);
+        assert!(a.menu_bar.is_some());
+    })?;
+    assert!(Startup::load()?.menu_only() && Directory::load()?.menu_status);
+    view.update(&mut context, |a, _, cx| -> Result<()> {
+        // Use a local worker so a simulated second mailbox never attempts a login.
+        let other = "second@example.test";
+        a.workers
+            .insert(other.into(), Jobs::start(LOCAL.into(), a.tx.clone()));
+        let failed = |retrying| Event::SyncFailed {
+            reason: "private diagnostic".into(),
+            retrying,
+        };
+        a.receive(other.into(), failed(true), cx);
+        assert_eq!(title(), "5");
+        a.directory.active = other.into();
+        a.update_menu_bar();
+        assert_eq!(title(), "5 !");
+        a.receive(other.into(), Event::Syncing, cx);
+        assert_eq!(title(), "5 ↻");
+        a.receive(other.into(), failed(false), cx);
+        assert_eq!(title(), "5 !");
+        a.receive(other.into(), Event::Synced(0), cx);
+        assert!(title().is_empty());
+        a.directory.active = LOCAL.into();
+        a.workers.remove(other);
+        a.db.conn.execute(
+            "INSERT INTO work(kind,uid,due,status,data) VALUES('send','test',0,'verify',?)",
+            [r#"{"draft":{"subject":"private","to":"private"}}"#],
+        )?;
+        a.refresh_lists()?;
+        assert_eq!(title(), "!");
+        a.db.conn.execute("DELETE FROM work WHERE uid='test'", [])?;
+        a.refresh_lists()?;
+        assert!(title().is_empty());
+        Ok(())
+    })??;
+    choose(2, &mut context);
+    view.update(&mut context, |a, _, cx| {
+        a.set("body", "keep this draft", cx);
+        a.edited("body", cx);
+    })?;
+    choose(1, &mut context);
+    choose(3, &mut context);
+    view.update(&mut context, |a, _, _| assert!(a.dirty && !a.minimized))?;
+    choose(5, &mut context);
+    view.update(&mut context, |a, _, _| {
+        assert!(a.screen == Screen::Settings && a.preference == Preference::Appearance);
+        assert!(a.minimized && !a.dirty);
+        assert_eq!(a.db.drafts().unwrap()[0].body, "keep this draft");
+    })?;
+    choose(2, &mut context);
+    choose(5, &mut context);
+    view.update(&mut context, |a, _, _| assert!(a.minimized))?;
+    choose(4, &mut context);
+    view.update(&mut context, |a, w, cx| {
+        assert!(a.screen == Screen::Queue);
+        a.perform(Act::Server(account::Action::New), w, cx);
+    })?;
+    choose(2, &mut context);
+    view.update(&mut context, |a, w, cx| {
+        assert!(a.popup == Some(Popup::Server) && a.minimized);
+        a.perform(Act::Close, w, cx);
+        a.perform(Act::IconLocation(IconLocation::Dock), w, cx);
+        assert!(a.menu_bar.is_none() && !unsafe { qa_menu_choose(2) });
+        a.perform(Act::IconLocation(IconLocation::Both), w, cx);
+        assert!(a.menu_bar.is_some() && a.directory.menu_status);
+    })?;
+    choose(6, &mut context);
+    context.quit();
+    Ok(())
+}
+
 #[::core::prelude::v1::test]
 fn failed_autosave_blocks_close_until_the_draft_is_durable() -> Result<()> {
     let mut context = TestAppContext::single();
@@ -489,6 +592,7 @@ fn isolated_startup_and_denied_system_operations() -> Result<()> {
     let root = mailgull::store::base();
     assert_eq!(root, PathBuf::from(std::env::var_os(CHILD).unwrap()));
     assert!(root.read_dir()?.next().is_none());
+    check_menu_bar(&root)?;
     native::startup_error("unavailable cache");
     assert_eq!(
         fs::read_to_string(root.join("qa-startup-error"))?,

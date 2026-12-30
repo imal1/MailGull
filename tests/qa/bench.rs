@@ -14,6 +14,7 @@ pub(crate) fn startup(qa_window: bool, perf: bool) -> Result<Startup> {
     let mut dir = Directory {
         active: LOCAL.into(),
         accounts: vec![LOCAL.into()],
+        ..Directory::default()
     };
     if !perf {
         if qa_window {

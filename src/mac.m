@@ -378,6 +378,102 @@ void mg_badge(int count){
         NSApp.dockTile.badgeLabel=count>0?[NSString stringWithFormat:@"%d",count]:nil;
     }
 }
+
+// The gull and envelope from scripts/icon.swift, separated by a wider gap at menu size.
+static NSImage *menuIcon(void) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(20, 16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(0, 13)];
+        [path curveToPoint:NSMakePoint(10, 10) controlPoint1:NSMakePoint(4, 14) controlPoint2:NSMakePoint(8, 12.5)];
+        [path curveToPoint:NSMakePoint(20, 14) controlPoint1:NSMakePoint(12.5, 12.5) controlPoint2:NSMakePoint(17, 14.5)];
+        [path lineToPoint:NSMakePoint(10, 5.5)];
+        [path closePath];
+        [path moveToPoint:NSMakePoint(2, 9.5)];
+        [path lineToPoint:NSMakePoint(10, 3.5)];
+        [path lineToPoint:NSMakePoint(18, 10.25)];
+        [path lineToPoint:NSMakePoint(18, 4)];
+        [path curveToPoint:NSMakePoint(16, 2) controlPoint1:NSMakePoint(18, 3) controlPoint2:NSMakePoint(17, 2)];
+        [path lineToPoint:NSMakePoint(4, 2)];
+        [path curveToPoint:NSMakePoint(2, 4) controlPoint1:NSMakePoint(3, 2) controlPoint2:NSMakePoint(2, 3)];
+        [path closePath];
+        [NSColor.blackColor setFill];
+        [path fill];
+        return YES;
+    }];
+    image.template = YES;
+    return image;
+}
+
+typedef void (*MGMenuAction)(void *, int);
+@interface MGMenuBar : NSObject
+@property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic, strong) NSMenuItem *summary, *refresh, *outbox;
+@property(nonatomic) MGMenuAction send;
+@property(nonatomic) void *context;
+@end
+
+@implementation MGMenuBar
+-(void)choose:(NSMenuItem *)sender {
+    if (self.send) self.send(self.context, (int)sender.tag);
+}
+-(NSMenuItem *)add:(NSString *)title tag:(NSInteger)tag symbol:(NSString *)symbol key:(NSString *)key {
+    NSMenuItem *entry = [self.item.menu addItemWithTitle:title action:@selector(choose:) keyEquivalent:key];
+    entry.tag = tag;
+    entry.target = self;
+    if (symbol) entry.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    return entry;
+}
+@end
+
+void *mg_menu_create(MGMenuAction send, void *context) {
+    if (!NSThread.isMainThread || !NSApp) return NULL;
+    MGMenuBar *bar = [MGMenuBar new];
+    bar.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = bar.item.button;
+    if (!button) {
+        if (bar.item) [NSStatusBar.systemStatusBar removeStatusItem:bar.item];
+        return NULL;
+    }
+    bar.send = send;
+    bar.context = context;
+    button.image = menuIcon();
+    button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MailGull"];
+    menu.autoenablesItems = NO;
+    bar.item.menu = menu;
+    bar.summary = [NSMenuItem sectionHeaderWithTitle:@"MailGull"];
+    [menu addItem:bar.summary];
+    [bar add:@"打开 MailGull" tag:1 symbol:@"macwindow" key:@""];
+    [bar add:@"写邮件" tag:2 symbol:@"square.and.pencil" key:@"n"];
+    bar.refresh = [bar add:@"刷新邮件" tag:3 symbol:@"arrow.clockwise" key:@""];
+    bar.outbox = [bar add:@"发件箱有待处理任务" tag:4 symbol:@"exclamationmark.triangle" key:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    [bar add:@"设置…" tag:5 symbol:@"gearshape" key:@""];
+    [bar add:@"退出 MailGull" tag:6 symbol:nil key:@"q"];
+    return (__bridge_retained void *)bar;
+}
+
+void mg_menu_update(void *ptr, const char *title, const char *summary, bool syncing, bool attention) {
+    MGMenuBar *bar = (__bridge MGMenuBar *)ptr;
+    NSStatusBarButton *button = bar.item.button;
+    button.title = str(title);
+    button.imagePosition = button.title.length ? NSImageLeading : NSImageOnly;
+    bar.summary.title = str(summary);
+    bar.refresh.enabled = !syncing;
+    bar.outbox.hidden = !attention;
+    button.toolTip = [NSString stringWithFormat:@"MailGull · %@%@", bar.summary.title,
+                      attention ? @" · 发件箱有待处理任务" : @""];
+    [button setAccessibilityLabel:button.toolTip];
+}
+
+void mg_menu_destroy(void *ptr) {
+    MGMenuBar *bar = CFBridgingRelease(ptr);
+    bar.send = NULL;
+    bar.item.menu = nil;
+    [NSStatusBar.systemStatusBar removeStatusItem:bar.item];
+}
+
 void mg_notify(const char *title,const char *body,const char *identifier,double wait){
     @autoreleasepool {
         if(!NSBundle.mainBundle.bundleIdentifier) return;

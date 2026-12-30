@@ -227,6 +227,59 @@ impl Mailbox {
                         cx,
                     )),
             );
+        let icons = self.directory.icons;
+        let mut positions = row().gap(px(3.)).p(px(3.)).rounded_full().bg(rgb(p.chip));
+        for (location, label) in [
+            (IconLocation::Dock, "仅程序坞"),
+            (IconLocation::Both, "两处都显示"),
+            (IconLocation::MenuBar, "仅菜单栏"),
+        ] {
+            let active = icons == location;
+            positions = positions.child(
+                click(label, Act::IconLocation(location), cx)
+                    .role(Role::RadioButton)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .px(px(12.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .when(active, |d| d.bg(rgb(p.blue)))
+                    .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
+                    .child(medium(
+                        label,
+                        12.,
+                        if active { p.on_primary } else { p.on_chip },
+                    )),
+            );
+        }
+        let behavior = match icons {
+            IconLocation::Dock => "关闭主窗口时退出 MailGull。",
+            IconLocation::Both => "关闭窗口后仍会在后台收信。点按菜单栏图标可打开或退出 MailGull。",
+            IconLocation::MenuBar => {
+                "隐藏程序坞图标，关闭窗口后仍会收信。点按菜单栏图标可打开或退出 MailGull。"
+            }
+        };
+        let menu_bar = box_section("菜单栏与程序坞", p)
+            .child(
+                row()
+                    .justify_between()
+                    .child(text("图标位置", 13., p.ink))
+                    .child(positions),
+            )
+            .child(text(behavior, 12., p.muted))
+            .when(icons != IconLocation::Dock, |d| {
+                d.child(self.preference_switch(
+                    "在菜单栏图标旁显示简要状态",
+                    "menu-status",
+                    self.directory.menu_status,
+                    cx,
+                ))
+                .child(text(
+                    "显示当前收件箱的未读数。↻ 表示正在连接或同步，! 表示同步暂停或发件箱需要处理。",
+                    12.,
+                    p.muted,
+                ))
+            });
         let mut choices = col().flex_none();
         for (index, id) in self.directory.accounts.iter().enumerate() {
             let active = id == self.account();
@@ -636,7 +689,7 @@ impl Mailbox {
                 )
             });
         main = match page {
-            Preference::Appearance => main.child(appearance),
+            Preference::Appearance => main.child(appearance).child(menu_bar),
             Preference::Accounts => main.child(account),
             Preference::Compose => main.child(general),
             Preference::Model => main.child(model),

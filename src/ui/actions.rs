@@ -753,6 +753,9 @@ impl Mailbox {
         }
         match a {
             Act::Server(a) => self.server_action(a, cx)?,
+            Act::IconLocation(icons) => {
+                self.set_menu_bar(icons, self.directory.menu_status, w, cx)?
+            }
             Act::Collapse => self.collapsed = !self.collapsed,
             Act::ToggleMore => self.more = !self.more,
             Act::Nav(folder) => {
@@ -1695,6 +1698,14 @@ impl Mailbox {
             }
             Act::ToggleSetting(k) => {
                 match k {
+                    "menu-status" => {
+                        return self.set_menu_bar(
+                            self.directory.icons,
+                            !self.directory.menu_status,
+                            w,
+                            cx,
+                        );
+                    }
                     "cc" => {
                         self.show_cc = !self.show_cc;
                         return Ok(());

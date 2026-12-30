@@ -8,6 +8,9 @@
 #define mg_save real_save
 #define mg_open_url real_open_url
 #define mg_html real_html
+#define mg_menu_create real_menu_create
+#define mg_menu_update real_menu_update
+#define mg_menu_destroy real_menu_destroy
 #define mg_thread_create real_thread_create
 #define mg_thread_layout real_thread_layout
 #define mg_thread_update real_thread_update
@@ -27,6 +30,9 @@
 #undef mg_save
 #undef mg_open_url
 #undef mg_html
+#undef mg_menu_create
+#undef mg_menu_update
+#undef mg_menu_destroy
 #undef mg_thread_create
 #undef mg_thread_layout
 #undef mg_thread_update
@@ -97,6 +103,32 @@ bool mg_open_url(const char *url) {
 void mg_html(const char *title, const char *html) {
     if (!isolated()) { real_html(title, html); return; }
     @autoreleasepool { record(@"qa-html", str(html)); }
+}
+// Drive the Rust callback in the isolated test process without a system menu or NSApp.
+static MGMenuAction menuAction;
+static void *menuContext;
+void *mg_menu_create(MGMenuAction send, void *context) {
+    if (!platformTest()) return real_menu_create(send, context);
+    @autoreleasepool {
+        if ([NSFileManager.defaultManager fileExistsAtPath:path(@"qa-menu-unavailable")]) return NULL;
+    }
+    menuAction = send;
+    menuContext = context;
+    return context;
+}
+void mg_menu_update(void *ptr, const char *title, const char *summary, bool syncing, bool attention) {
+    if (!platformTest()) { real_menu_update(ptr, title, summary, syncing, attention); return; }
+    @autoreleasepool { record(@"qa-menu-title", str(title)); }
+}
+void mg_menu_destroy(void *ptr) {
+    if (!platformTest()) { real_menu_destroy(ptr); return; }
+    menuAction = NULL;
+    menuContext = NULL;
+}
+bool qa_menu_choose(int tag) {
+    if (!menuAction) return false;
+    menuAction(menuContext, tag);
+    return true;
 }
 static NSMutableArray<NSView *> *qaThreadStubs(void) {
     static NSMutableArray *list = nil;
